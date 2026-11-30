@@ -233,7 +233,7 @@ async function fixture(t: TestContext, patch: Partial<ManagerSettings> & { tartP
   const root = await realpath(await mkdtemp(join(tmpdir(), 'pi-relay-manager-')));
   const registryPath = join(root, 'AGENTS.md'); await writeFile(registryPath, registryText);
   const service = new FixtureService(root), vm = await service.start();
-  const options: ManagerOptions = { project: root, sessionId: randomUUID(), stateRoot: join(root, 'state'), tartHome: join(root, 'tart'), tartPath: join(root, 'no-tart'), outputRoot: join(root, 'packages'), registry: new Registry(registryPath), vm, runtimeBundle: bundle, heartbeatMs: 60000, verifyDestroyed: async name => !service.leases.has(name), localTart: true, captureReadyWaitMs: 1000, captureReadyRetryMs: 50, ...patch };
+  const options: ManagerOptions = { sessionId: randomUUID(), stateRoot: join(root, 'state'), tartHome: join(root, 'tart'), tartPath: join(root, 'no-tart'), outputRoot: join(root, 'packages'), registry: new Registry(registryPath), vm, runtimeBundle: bundle, heartbeatMs: 60000, verifyDestroyed: async name => !service.leases.has(name), localTart: true, captureReadyWaitMs: 1000, captureReadyRetryMs: 50, ...patch };
   const manager = new RelayManager(options);
   t.after(async () => { service.releaseFailures = 0; service.failHeartbeat = false; service.failGet = false; service.hideLeases = false; await manager.release(); await manager.cleanup('test teardown'); await service.close(); await rm(root, { recursive: true, force: true }); });
   const driver = join(root, 'fake-cua');
@@ -265,10 +265,10 @@ test('real HTTP service, receiver and Registry: acquire → stage → exec/scrip
   const lease = await json(leaseFile(f.manager));
   assert.equal(Object.hasOwn(lease, 'because'), false);
   assert.equal(lease.lease.vm, acquired.vm); assert.equal(lease.row.machine, `127.0.0.1 (machine-service ${lease.purpose})`);
-  await f.manager.stage({ workspace: 'input', files: [{ local: 'support.txt', path: 'nested/support.txt' }], cuaDriver: f.driver, nodePath: process.execPath });
+  await f.manager.stage({ workspace: join(f.root, 'input'), files: [{ local: join(f.root, 'support.txt'), path: 'nested/support.txt' }], cuaDriver: f.driver, nodePath: process.execPath });
   assert.equal(await readFile(join(acquired.guestRoot, 'support/nested/support.txt'), 'utf8'), 'support bytes');
   assert.equal(await readFile(join(acquired.workspace, 'seed.txt'), 'utf8'), 'workspace seed');
-  for (const run of [operation('exec'), operation('script', { inline: false, code: undefined, language: 'javascript', localPath: 'script.js' }), operation('code', { inline: true, language: 'javascript', code: "console.log(require('node:fs').readFileSync('artifact.txt','utf8'))" })]) {
+  for (const run of [operation('exec'), operation('script', { inline: false, code: undefined, language: 'javascript', localPath: join(f.root, 'script.js') }), operation('code', { inline: true, language: 'javascript', code: "console.log(require('node:fs').readFileSync('artifact.txt','utf8'))" })]) {
     const result = await f.manager.run(run);
     assert.equal(result.outcome.kind, 'completed', JSON.stringify(result));
   }
@@ -334,7 +334,7 @@ test('single relay tool: real HTTP/receiver acquire → stage → exec/script/co
   f.service.receiverHook = async () => { await f.service.heartbeatDuringExec.promise; };
   const runs: Extract<RelayInput, { action: 'run' }>[] = [
     { action: 'run', guest: G, reason: why('exec'), language: 'shell', inline: true, code: sh([process.execPath, '-e', "require('node:fs').writeFileSync('artifact.txt', 'exec artifact');console.log('exec result')"]), step: { ...operation('tool-exec').step, expected: 'Fixture command completes', inputMode: 'ordinary' }, snapshots: { afterIntervalMs: 0 } },
-    { action: 'run', guest: G, reason: why('script'), inline: false, localPath: 'tool-script.js', language: 'javascript', step: { ...operation('tool-script').step, expected: 'Fixture command completes', inputMode: 'ordinary' }, snapshots: { afterIntervalMs: 0 } },
+    { action: 'run', guest: G, reason: why('script'), inline: false, localPath: join(f.root, 'tool-script.js'), language: 'javascript', step: { ...operation('tool-script').step, expected: 'Fixture command completes', inputMode: 'ordinary' }, snapshots: { afterIntervalMs: 0 } },
     { action: 'run', guest: G, reason: why('code'), inline: true, code: "require('node:fs').appendFileSync('artifact.txt', '|code');console.log('code result')", language: 'javascript', step: { ...operation('tool-code').step, expected: 'Fixture command completes', inputMode: 'ordinary' }, snapshots: { afterIntervalMs: 0 } },
   ];
   for (const run of runs) {
@@ -377,7 +377,7 @@ test('single relay tool: real HTTP/receiver acquire → stage → exec/script/co
 test('the shipped MCP server stages its shipped receiver and completes a full HTTP lifecycle over stdio', async t => {
   const f = await fixture(t);
   const bin = join(f.root, 'bin'); await mkdir(bin); await writeFile(join(bin, 'tart'), '#!/bin/sh\nprintf "[]"\n'); await chmod(join(bin, 'tart'), 0o700);
-  const env = childEnvironment({ HOME: f.root, MCP_RELAY_STATE_DIR: join(f.root, 'compiled-state'), MCP_RELAY_URL: f.manager.vm.baseUrl, MCP_RELAY_REGISTRY: f.registryPath, MCP_RELAY_PROJECT: f.root, MCP_RELAY_SESSION: 'compiled-distribution-fixture', TART: join(bin, 'tart'), TART_HOME: join(f.root, 'tart') });
+  const env = childEnvironment({ HOME: f.root, MCP_RELAY_STATE_DIR: join(f.root, 'compiled-state'), MCP_RELAY_URL: f.manager.vm.baseUrl, MCP_RELAY_REGISTRY: f.registryPath, MCP_RELAY_EVIDENCE_DIR: join(f.root, 'compiled-evidence'), MCP_RELAY_SESSION: 'compiled-distribution-fixture', TART: join(bin, 'tart'), TART_HOME: join(f.root, 'tart') });
   const transport = new StdioClientTransport({ command: process.execPath, args: [join(dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'server.mjs')], env });
   const client = new Client({ name: 'manager-test', version: '0' });
   await client.connect(transport);
@@ -798,17 +798,17 @@ test('undeclared extraction fails closed and never issues a pull for that name',
 
 test('staging traversal is rejected and corrected support path stages the retained VM', async t => {
   const f = await fixture(t); await writeFile(join(f.root, 'support.txt'), 'safe'); await f.manager.acquire(acquireInput());
-  await assert.rejects(f.manager.stage({ cuaDriver: f.driver, files: [{ local: 'support.txt', path: '../escape' }] }), /Invalid relative path|Path must be inside/);
+  await assert.rejects(f.manager.stage({ cuaDriver: f.driver, files: [{ local: join(f.root, 'support.txt'), path: '../escape' }] }), /Invalid relative path|Path must be inside/);
   await f.assertRetained();
-  await f.manager.stage({ cuaDriver: f.driver, files: [{ local: 'support.txt', path: 'safe.txt' }] });
+  await f.manager.stage({ cuaDriver: f.driver, files: [{ local: join(f.root, 'support.txt'), path: 'safe.txt' }] });
   await f.manager.release(); await f.assertClean();
 });
 
 /**
- * DC-15: relay_stage's files[].local and workspace, and relay_script's
- * localPath, lie in the project folder, relative or absolute. A path outside
- * it, one that climbs out with `../`, or one through a symlink is refused
- * before anything reaches the guest.
+ * DC-96 (superseding DC-15): relay_stage's files[].local and workspace, and
+ * relay_script's localPath, require existing absolute non-symlink host paths
+ * with no `..` traversal; OS sandbox confinement around the relay process
+ * enforces directory boundaries.
  */
 async function hostPathLayout(root: string, t: TestContext) {
   const outside = await realpath(await mkdtemp(join(tmpdir(), 'relay-outside-')));
@@ -817,60 +817,63 @@ async function hostPathLayout(root: string, t: TestContext) {
   await writeFile(join(outside, 'script.js'), "console.log('outside script')");
   await writeFile(join(root, 'support.txt'), 'support bytes'); await writeFile(join(root, 'absolute.txt'), 'absolute bytes');
   await mkdir(join(root, 'input')); await writeFile(join(root, 'input', 'seed.txt'), 'workspace seed');
+  await mkdir(join(root, 'nested-symlink-tree')); await symlink(join(outside, 'secret.txt'), join(root, 'nested-symlink-tree', 'linked.txt'));
   await writeFile(join(root, 'script.js'), "console.log('relative script')"); await writeFile(join(root, 'absolute.js'), "console.log('absolute script')");
   await symlink(join(outside, 'secret.txt'), join(root, 'linked.txt')); await symlink(join(outside, 'tree'), join(root, 'linked-tree'));
   await symlink(join(outside, 'script.js'), join(root, 'linked.js'));
-  const parent = `../${outside.split('/').at(-1)}`;
-  return { outside, parent };
+  return { outside };
 }
 const pushes = (f: { service: FixtureService }) => f.service.requests.filter(r => r.path.endsWith('/push')).length;
 
-test('relay_stage reads files[].local and workspace only in the project folder (DC-15)', { timeout: 30000 }, async t => {
-  const f = await fixture(t); const { outside, parent } = await hostPathLayout(f.root, t);
+test('relay_stage reads absolute non-symlink files[].local and workspace paths across accessible directories (DC-96)', { timeout: 30000 }, async t => {
+  const f = await fixture(t); const { outside } = await hostPathLayout(f.root, t);
   const acquired = await f.manager.acquire(acquireInput());
-  const refused: Array<[string, Parameters<RelayManager['stage']>[0]]> = [
-    ['files[].local absolute outside', { files: [{ local: join(outside, 'secret.txt'), path: 'a.txt' }] }],
-    ['files[].local ../', { files: [{ local: `${parent}/secret.txt`, path: 'a.txt' }] }],
-    ['files[].local symlink', { files: [{ local: 'linked.txt', path: 'a.txt' }] }],
-    ['files[].local absolute symlink', { files: [{ local: join(f.root, 'linked.txt'), path: 'a.txt' }] }],
-    ['workspace absolute outside', { workspace: join(outside, 'tree') }],
-    ['workspace ../', { workspace: `${parent}/tree` }],
-    ['workspace symlink', { workspace: 'linked-tree' }],
-    ['workspace absolute symlink', { workspace: join(f.root, 'linked-tree') }],
+  const refused: Array<[string, Parameters<RelayManager['stage']>[0], RegExp]> = [
+    ['files[].local relative', { files: [{ local: 'support.txt', path: 'a.txt' }] }, /must be an absolute host path/],
+    ['files[].local ../', { files: [{ local: `${f.root}/input/../support.txt`, path: 'a.txt' }] }, /must not contain '\.\.'/],
+    ['files[].local symlink', { files: [{ local: join(f.root, 'linked.txt'), path: 'a.txt' }] }, /must be an existing non-symlink host path/],
+    ['workspace relative', { workspace: 'input' }, /must be an absolute host path/],
+    ['workspace ../', { workspace: `${f.root}/input/../input` }, /must not contain '\.\.'/],
+    ['workspace symlink', { workspace: join(f.root, 'linked-tree') }, /must be an existing non-symlink host path/],
   ];
-  for (const [name, input] of refused) {
+  for (const [name, input, pattern] of refused) {
     const before = pushes(f);
-    await assert.rejects(f.manager.stage({ ...input, cuaDriver: f.driver, nodePath: process.execPath }), /must lie in the project folder/, name);
+    await assert.rejects(f.manager.stage({ ...input, cuaDriver: f.driver, nodePath: process.execPath }), pattern, name);
     assert.equal(pushes(f), before, `${name}: nothing was pushed`);
     assert.equal(f.manager.guestStatus().staged, false, name);
   }
   await f.assertRetained();
-  // Relative and absolute paths inside the folder stage.
-  await f.manager.stage({ workspace: 'input', files: [{ local: 'support.txt', path: 'relative.txt' }, { local: join(f.root, 'absolute.txt'), path: 'absolute.txt' }], cuaDriver: f.driver, nodePath: process.execPath });
-  assert.equal(await readFile(join(acquired.guestRoot, 'support/relative.txt'), 'utf8'), 'support bytes');
-  assert.equal(await readFile(join(acquired.guestRoot, 'support/absolute.txt'), 'utf8'), 'absolute bytes');
-  assert.equal(await readFile(join(acquired.workspace, 'seed.txt'), 'utf8'), 'workspace seed');
+  // Symlinks nested inside a staged workspace tree are refused before files land cleanly.
+  await assert.rejects(f.manager.stage({ workspace: join(f.root, 'nested-symlink-tree'), cuaDriver: f.driver, nodePath: process.execPath }), /symlink/);
   await f.manager.release(); await f.assertClean();
-  // An absolute workspace inside the folder stages too.
-  const g = await fixture(t); await mkdir(join(g.root, 'input')); await writeFile(join(g.root, 'input', 'seed.txt'), 'absolute workspace');
-  const second = await g.manager.acquire(acquireInput());
-  await g.manager.stage({ workspace: join(g.root, 'input'), cuaDriver: g.driver, nodePath: process.execPath });
-  assert.equal(await readFile(join(second.workspace, 'seed.txt'), 'utf8'), 'absolute workspace');
-  await g.manager.release(); await g.assertClean();
+
+  // Absolute paths across distinct directories stage cleanly.
+  const f2 = await fixture(t); const { outside: outside2 } = await hostPathLayout(f2.root, t);
+  const secondAcquired = await f2.manager.acquire(acquireInput());
+  await f2.manager.stage({ workspace: join(f2.root, 'input'), files: [{ local: join(f2.root, 'absolute.txt'), path: 'primary.txt' }, { local: join(outside2, 'secret.txt'), path: 'secondary.txt' }], cuaDriver: f2.driver, nodePath: process.execPath });
+  assert.equal(await readFile(join(secondAcquired.guestRoot, 'support/primary.txt'), 'utf8'), 'absolute bytes');
+  assert.equal(await readFile(join(secondAcquired.guestRoot, 'support/secondary.txt'), 'utf8'), 'outside bytes');
+  assert.equal(await readFile(join(secondAcquired.workspace, 'seed.txt'), 'utf8'), 'workspace seed');
+  await f2.manager.release(); await f2.assertClean();
 });
 
-test('relay_script reads localPath only in the project folder (DC-15)', { timeout: 30000 }, async t => {
-  const f = await fixture(t); const { outside, parent } = await hostPathLayout(f.root, t);
+test('relay_script reads absolute non-symlink localPath across accessible directories (DC-96)', { timeout: 30000 }, async t => {
+  const f = await fixture(t); const { outside } = await hostPathLayout(f.root, t);
   await f.manager.acquire(acquireInput()); await f.stage();
   const script = (id: string, localPath: string) => operation(id, { inline: false, code: undefined, language: 'javascript', localPath });
-  const relative = await f.manager.run(script('relative', 'script.js'));
-  assert.deepEqual(relative.outcome, { kind: 'completed', exitStatus: { code: 0, signal: null } });
-  assert.match(relative.stdout, /relative script/);
-  const absolute = await f.manager.run(script('absolute', join(f.root, 'absolute.js')));
-  assert.match(absolute.stdout, /absolute script/);
-  for (const [name, localPath] of [['absolute outside', join(outside, 'script.js')], ['../', `${parent}/script.js`], ['symlink', 'linked.js'], ['absolute symlink', join(f.root, 'linked.js')]]) {
+  const primary = await f.manager.run(script('primary', join(f.root, 'absolute.js')));
+  assert.deepEqual(primary.outcome, { kind: 'completed', exitStatus: { code: 0, signal: null } });
+  assert.match(primary.stdout, /absolute script/);
+  const secondary = await f.manager.run(script('secondary', join(outside, 'script.js')));
+  assert.deepEqual(secondary.outcome, { kind: 'completed', exitStatus: { code: 0, signal: null } });
+  assert.match(secondary.stdout, /outside script/);
+  for (const [name, localPath, pattern] of [
+    ['relative', 'script.js', /localPath .* must be an absolute host path/],
+    ['../', `${f.root}/input/../absolute.js`, /localPath .* must not contain '\.\.'/],
+    ['symlink', join(f.root, 'linked.js'), /localPath .* must be an existing non-symlink host path/],
+  ] as const) {
     const calls = f.service.receiverCalls, before = pushes(f);
-    await assert.rejects(f.manager.run(script(`refused-${name.replace(/[^a-z]+/g, '-')}`, localPath)), /localPath .* must lie in the project folder/, name);
+    await assert.rejects(f.manager.run(script(`refused-${name.replace(/[^a-z]+/g, '-')}`, localPath)), pattern, name);
     assert.equal(f.service.receiverCalls, calls, `${name}: nothing ran in the guest`);
     assert.equal(pushes(f), before, `${name}: nothing was pushed`);
   }
@@ -1211,7 +1214,7 @@ test('pre-stage diagnostic records host-only results and repairs setup without a
   // A diagnostic script file is read on the host and runs as /bin/sh -c, before staging too (DC-26).
   const fileMarker = join(f.root, 'file-marker');
   await writeFile(join(f.root, 'repair.sh'), `printf file > ${sh([fileMarker])}\necho file-repaired\n`);
-  const fromFile = (await tool.execute('repair-file', { action: 'run', guest: G, reason, language: 'shell', inline: false, localPath: 'repair.sh', diagnostic: true }, undefined, undefined, {} as ExtensionContext)).details as any;
+  const fromFile = (await tool.execute('repair-file', { action: 'run', guest: G, reason, language: 'shell', inline: false, localPath: join(f.root, 'repair.sh'), diagnostic: true }, undefined, undefined, {} as ExtensionContext)).details as any;
   assert.equal(fromFile.isError, false); assert.equal(fromFile.result.output.trim(), 'file-repaired'); assert.equal(await readFile(fileMarker, 'utf8'), 'file');
   const sent = f.service.requests.filter(r => r.path.endsWith('/exec')).at(-1)!.body.argv;
   assert.deepEqual(sent.slice(0, 2), ['/bin/sh', '-c']); assert.match(sent[2], /echo file-repaired/);
@@ -1307,7 +1310,7 @@ test('relay_script runs inline code and a project file in each language, shell i
   for (const [language, program] of Object.entries(programs) as Array<[keyof typeof programs, (tag: string) => string]>) {
     const extension = { shell: 'sh', python: 'py', typescript: 'ts', javascript: 'js' }[language];
     await writeFile(join(f.root, 'scripts', `check.${extension}`), program('file'));
-    for (const run of [operation(`${language}-inline`, { inline: true, language, code: program('inline') }), operation(`${language}-file`, { inline: false, code: undefined, language, localPath: `scripts/check.${extension}` })]) {
+    for (const run of [operation(`${language}-inline`, { inline: true, language, code: program('inline') }), operation(`${language}-file`, { inline: false, code: undefined, language, localPath: join(f.root, 'scripts', `check.${extension}`) })]) {
       const result = await f.manager.run(run);
       assert.deepEqual(result.outcome, { kind: 'completed', exitStatus: { code: 0, signal: null } }, `${language} ${run.inline ? 'inline' : 'file'}: ${JSON.stringify(result)}`);
       assert.match(result.stdout, new RegExp(`${{ shell: 'sh', python: 'py', typescript: 'ts', javascript: 'js' }[language]} ${run.inline ? 'inline' : 'file'}`));

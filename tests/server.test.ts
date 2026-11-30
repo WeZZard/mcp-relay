@@ -8,9 +8,9 @@ import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { instructions, relayTools } from '../src/core.js';
+import { evidenceRoot, instructions, relayTools } from '../src/core.js';
 import type { RelayManager } from '../src/manager.js';
-import { PLUGIN_TOOL_PREFIX, STATUS_TOOL, createRelayServer, projectDirectory, relayContent } from '../src/server.js';
+import { PLUGIN_TOOL_PREFIX, STATUS_TOOL, createRelayServer, relayContent } from '../src/server.js';
 import { childEnvironment } from './isolation.js';
 
 const run = promisify(execFile);
@@ -20,12 +20,12 @@ const runTools = ['relay_script'];
 /** The tools DC-23 and DC-26 removed: none is served. */
 const removedTools = ['relay_command', 'relay_exec', 'relay_code', 'relay_run', 'relay_gate', 'relay_tools'];
 
-test('the project directory comes from the plugin, unless the placeholder was never expanded', () => {
-  assert.equal(projectDirectory({ MCP_RELAY_PROJECT: '/tmp/project' }, '/elsewhere'), '/tmp/project');
-  assert.equal(projectDirectory({ MCP_RELAY_PROJECT: '${CLAUDE_PROJECT_DIR}' }, '/elsewhere'), '/elsewhere');
-  assert.equal(projectDirectory({}, '/elsewhere'), '/elsewhere');
-  // The project's earlier name is not read (DC-16).
-  assert.equal(projectDirectory({ MCP_VM_RELAY_PROJECT: '/tmp/project' }, '/elsewhere'), '/elsewhere');
+test('the evidence directory comes from MCP_RELAY_EVIDENCE_DIR, or defaults under the state directory, ignoring unexpanded placeholders and legacy project variables', () => {
+  assert.equal(evidenceRoot({ env: { MCP_RELAY_EVIDENCE_DIR: '/tmp/evidence', MCP_RELAY_STATE_DIR: '/tmp/state' }, home: '/tmp/home' }), '/tmp/evidence');
+  assert.equal(evidenceRoot({ env: { MCP_RELAY_EVIDENCE_DIR: '${PLUGIN_DATA}/relay-evidence', MCP_RELAY_STATE_DIR: '/tmp/state' }, home: '/tmp/home' }), '/tmp/state/evidence');
+  assert.equal(evidenceRoot({ env: { MCP_RELAY_STATE_DIR: '/tmp/state' }, home: '/tmp/home' }), '/tmp/state/evidence');
+  assert.equal(evidenceRoot({ env: { MCP_RELAY_PROJECT: '/tmp/project', MCP_VM_RELAY_PROJECT: '/tmp/old-project' }, home: '/tmp/home' }), '/tmp/home/.local/state/mcp-relay/evidence');
+  assert.throws(() => evidenceRoot({ env: { MCP_RELAY_EVIDENCE_DIR: 'relative/evidence' }, home: '/tmp/home' }), /MCP_RELAY_EVIDENCE_DIR must be an absolute path/);
 });
 
 test('the server refuses to start on a guest network other than nat or internet (DC-17)', async () => {
@@ -92,10 +92,9 @@ test('the CLI prints the instructions text and the full table of tool schemas', 
 
 async function fixture(t: { after(fn: () => Promise<unknown>): void }) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'mcp-relay-')));
-  const project = join(root, 'project'); await mkdir(project);
   t.after(() => rm(root, { recursive: true, force: true }));
   const transport = new StdioClientTransport({ command: process.execPath, args: [server], env: childEnvironment({
-    MCP_RELAY_PROJECT: project, MCP_RELAY_SESSION: 'test-session',
+    MCP_RELAY_SESSION: 'test-session',
     HOME: root, // no ~/AGENTS.md here: the relay keeps a private registry in its own state directory
     MCP_RELAY_STATE_DIR: join(root, 'state'),
     MCP_RELAY_URL: 'http://127.0.0.1:9', // nothing listens: every service call fails fast and visibly
@@ -103,7 +102,7 @@ async function fixture(t: { after(fn: () => Promise<unknown>): void }) {
   const client = new Client({ name: 'mcp-relay-test', version: '0' });
   await client.connect(transport);
   t.after(() => client.close());
-  return { root, project, client };
+  return { root, evidenceDir: join(root, 'state', 'evidence'), client };
 }
 
 test('over stdio the server offers exactly the fourteen tools, each with a title, annotations and a plain-object schema with no root combinator', async t => {
@@ -157,7 +156,7 @@ test('the run tool takes a script in any language, shell included, without a kin
 });
 
 test('invalid input is refused by the strict contract before any manager exists; status stays inactive', async t => {
-  const { client, root, project } = await fixture(t);
+  const { client, root, evidenceDir } = await fixture(t);
   const removed: any = await client.callTool({ name: 'relay_command', arguments: { guest: 'g-1', argv: ['true'] } });
   assert.equal(removed.isError, true); assert.match(removed.content[0].text, /Unknown tool: relay_command/, 'relay_command is gone (DC-26)');
   // relay_acquire takes no network from the agent (DC-17).
@@ -172,7 +171,7 @@ test('invalid input is refused by the strict contract before any manager exists;
     assert.match(unknown.content[0].text, /Unknown tool/, name);
   }
   const status: any = await client.callTool({ name: STATUS_TOOL, arguments: {} });
-  assert.equal(status.isError, false); assert.deepEqual(JSON.parse(status.content[0].text), { active: false, guests: [], maxGuests: 4, project, service: 'http://127.0.0.1:9' });
+  assert.equal(status.isError, false); assert.deepEqual(JSON.parse(status.content[0].text), { active: false, guests: [], maxGuests: 4, evidenceDir, service: 'http://127.0.0.1:9' });
   await assert.rejects(stat(join(root, 'state')), { code: 'ENOENT' }); // nothing was created for refused calls
 });
 
@@ -205,7 +204,7 @@ test('cancelling a relay call from the client aborts the server-side signal', as
       });
     },
   } as unknown as RelayManager;
-  const relay = createRelayServer({ project: '/tmp', manager: () => fakeManager });
+  const relay = createRelayServer({ outputRoot: '/tmp/evidence', manager: () => fakeManager });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await relay.server.connect(serverTransport);
   t.after(() => relay.server.close());
@@ -238,7 +237,7 @@ test('the server dispatches calls on different guests at the same time (DC-20)',
       return { executionId: input.guest, outcome: { kind: 'completed', exitStatus: { code: 0, signal: null } } };
     },
   } as unknown as RelayManager;
-  const relay = createRelayServer({ project: '/tmp', manager: () => fakeManager });
+  const relay = createRelayServer({ outputRoot: '/tmp/evidence', manager: () => fakeManager });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await relay.server.connect(serverTransport);
   t.after(() => relay.server.close());
@@ -258,7 +257,7 @@ test('the plugin files name the server the tests spoke to and ship the built bun
   const plugin = JSON.parse(await readFile('.claude-plugin/plugin.json', 'utf8'));
   assert.equal(plugin.name, 'mcp-relay');
   assert.equal(plugin.repository, 'https://github.com/WeZZard/mcp-relay');
-  assert.deepEqual(mcp.mcpServers['relay'].env, { MCP_RELAY_PROJECT: '${CLAUDE_PROJECT_DIR}' });
+  assert.equal(mcp.mcpServers['relay'].env, undefined);
   assert.equal(PLUGIN_TOOL_PREFIX, `mcp__plugin_${plugin.name}_relay__`);
   const agent = await readFile('agents/relay-operator.md', 'utf8');
   for (const tool of relayTools) assert.match(agent, new RegExp(`${PLUGIN_TOOL_PREFIX}${tool.name}(?![A-Za-z0-9_])`), tool.name);

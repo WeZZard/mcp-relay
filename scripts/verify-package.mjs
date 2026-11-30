@@ -75,7 +75,7 @@ try {
   check(!has('skills') && !has('hooks'), 'the package ships skills/ or hooks/');
 
   // 5. The packed server starts, offers every tool a command names, and no MCP prompts.
-  const transport = new StdioClientTransport({ command: process.execPath, args: [join(root, 'dist', 'server.mjs')], cwd: work, env: { ...process.env, MCP_RELAY_PROJECT: work, MCP_RELAY_SESSION: 'verify-package' }, stderr: 'ignore' });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [join(root, 'dist', 'server.mjs')], cwd: work, env: { ...process.env, MCP_RELAY_EVIDENCE_DIR: join(work, 'evidence'), MCP_RELAY_SESSION: 'verify-package' }, stderr: 'ignore' });
   const client = new Client({ name: 'verify-package', version: '1' });
   await client.connect(transport);
   try {

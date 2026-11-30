@@ -8,7 +8,7 @@ This document is the design for DC-12 to DC-15, DC-17 and DC-20 to DC-26 in [dec
 - A guest is a VM from machine-service, macOS or Linux.
 - The agent runs scripts in the guest with `relay_script`: shell, JavaScript, TypeScript or Python. A command is a shell script. The scripts drive the software the image lists, such as cua-driver, Playwright and Chrome DevTools.
 - The agent picks the image by the software it lists, with `relay_search`.
-- An application that hosts agents, such as The Desk, starts the relay as a stdio MCP server for each of its agents, and passes the agent's working folder as `MCP_RELAY_PROJECT` and its task as `MCP_RELAY_SESSION`.
+- An application that hosts agents starts the relay as a `stdio` MCP server inside the agent's OS sandbox boundary, and optionally passes `MCP_RELAY_EVIDENCE_DIR` and `MCP_RELAY_SESSION`.
 
 ```mermaid
 flowchart LR
@@ -39,12 +39,11 @@ flowchart LR
 - The relay runs any work the agent chooses to run in a guest. It does not ask whether the work would interrupt a person.
 - `relay_probe` reports host and service facts and the images. It no longer recommends keeping work local.
 
-## 5. Host paths (DC-15)
+## 5. Host paths (DC-96, superseding DC-15)
 
-- Every file the relay reads on the host lies in the project folder, `MCP_RELAY_PROJECT`. This holds for `relay_stage`'s `files[].local` and `workspace`, and for `relay_script`'s `localPath`.
-- A relative path is resolved against the project folder. An absolute path must already lie in it.
-- The check is `assertHostPath` with the project folder as its root, so a path that leaves the folder, or holds a symlink at or below it, is refused.
-- The relay writes on the host only under the project folder, in `relay-evidence/`, and in its own state folder. This is unchanged.
+- Every file or directory the relay reads on the host (`relay_stage`'s `files[].local` and `workspace`, and `relay_script`'s `localPath`) must be given as an existing absolute host path with no `..` segments or symlinks (symlinks inside a staged workspace tree are also refused).
+- Host filesystem read/write boundaries are enforced by running the `stdio` `mcp-relay` process inside the same OS sandbox as the agent rather than via `MCP_RELAY_PROJECT`.
+- Task evidence bundles are written under `MCP_RELAY_EVIDENCE_DIR` (or `<stateDir>/evidence` when unset) rather than inside a source repository.
 
 ## 6. The guest's network (DC-17)
 
@@ -90,7 +89,7 @@ flowchart LR
 - `language` is `shell`, `javascript`, `typescript` or `python`. A command is a shell script: `ls -al` is the shell script `ls -al`.
 - `inline` says where the script is:
   - `inline: true` takes the script itself, `code`, up to 1 MiB.
-  - `inline: false` takes `localPath`, a file in the project folder (DC-15).
+  - `inline: false` takes `localPath`, an existing absolute non-symlink host path (DC-96).
   - A call gives exactly the one of `code` and `localPath` that `inline` names. Any other call is refused before it reaches the guest.
 - The guest runs each language with its own runtime:
   - A shell script runs with `/bin/sh`, on macOS and on Linux. A script that needs another shell starts it itself, such as `exec /bin/zsh -c '…'`.

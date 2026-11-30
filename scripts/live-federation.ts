@@ -86,10 +86,10 @@ const address = empty.address();
 if (!address || typeof address === 'string') fail('the loopback instance did not listen');
 const local = `http://127.0.0.1:${(address as { port: number }).port}`;
 
-// 3. The built server, with nothing of the operator's: its own HOME, state and project.
-for (const folder of ['home', 'state', 'project']) await mkdir(join(outDir, folder), { recursive: true, mode: 0o700 });
+// 3. The built server, with nothing of the operator's: its own HOME, state and evidence dir.
+for (const folder of ['home', 'state', 'evidence']) await mkdir(join(outDir, folder), { recursive: true, mode: 0o700 });
 if (!isAbsolute(server)) fail(`${server} is not an absolute path`);
-const transport = new StdioClientTransport({ command: process.execPath, args: [server], stderr: 'inherit', env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: join(outDir, 'home'), MCP_RELAY_URL: local, MCP_RELAY_STATE_DIR: join(outDir, 'state'), MCP_RELAY_PROJECT: join(outDir, 'project') } });
+const transport = new StdioClientTransport({ command: process.execPath, args: [server], stderr: 'inherit', env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: join(outDir, 'home'), MCP_RELAY_URL: local, MCP_RELAY_STATE_DIR: join(outDir, 'state'), MCP_RELAY_EVIDENCE_DIR: join(outDir, 'evidence') } });
 const client = new Client({ name: 'live-federation', version: '0' });
 await client.connect(transport);
 const call = async (tool: string, args: Record<string, unknown>) => {

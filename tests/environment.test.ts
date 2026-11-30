@@ -123,7 +123,7 @@ test('service mismatch refuses allocation and foreign persisted binding before m
   const address = server.address(); assert.ok(address && typeof address !== 'string');
   const f = await fixture(t, address.port);
   identity = { ...f.selected.identity, id: 'wrong-instance' };
-  const manager = new RelayManager({ sessionId: 'shared-session', project: f.root, environment: f.selected });
+  const manager = new RelayManager({ sessionId: 'shared-session', environment: f.selected });
   t.after(async () => { await manager.cleanup('fixture end'); await rm(f.root, { recursive: true, force: true }); });
   await assert.rejects(manager.acquire({ task: 'isolation', image: 'linux', extractions: [] }), /identity mismatch/);
   assert.deepEqual(calls, ['GET /health']);
@@ -141,7 +141,7 @@ test('service mismatch refuses allocation and foreign persisted binding before m
   await manager.cleanup('pause retained lease');
   const before = await readFile(join(manager.root, 'guests', 'retained-1', 'lease.json'), 'utf8');
   await writeFile(f.path, JSON.stringify({ ...f.profile, id: 'different-environment' }));
-  const other = new RelayManager({ sessionId: 'shared-session', project: f.root, environment: loadEnvironment(f.path) });
+  const other = new RelayManager({ sessionId: 'shared-session', environment: loadEnvironment(f.path) });
   const priorCalls = calls.length;
   await assert.rejects(other.initialize(), /different or unknown VM environment/);
   assert.equal(calls.length, priorCalls);

@@ -70,6 +70,14 @@ export function relayStateRoot(options: ConfigOptions = {}): string {
   return join(absolute(options.home ?? env.HOME ?? homedir(), "home"), ".local", "state", "mcp-relay");
 }
 
+/** MCP_RELAY_EVIDENCE_DIR (ignoring unexpanded placeholders) > <stateDir>/evidence. */
+export function evidenceRoot(options: ConfigOptions = {}): string {
+  const env = options.env ?? process.env;
+  const given = env.MCP_RELAY_EVIDENCE_DIR;
+  if (given !== undefined && !given.includes('${')) return absolute(given, 'MCP_RELAY_EVIDENCE_DIR');
+  return join(relayStateRoot(options), 'evidence');
+}
+
 /** The networks a guest may be acquired on (DC-17). */
 export const GUEST_NETWORKS = ['nat', 'internet'] as const;
 export type GuestNetwork = typeof GUEST_NETWORKS[number];

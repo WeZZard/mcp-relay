@@ -20,7 +20,7 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { RelayManager, relayManagerFromProcess, guestNetwork, maxGuests, onExit, capacityWait, instructions, relayCall, relayToolInput, relayToolInputSchema, relayTools, type RelayCallResult, type RelayToolAnnotations } from './core.js';
-import { isolated, serviceUrl } from './config.js';
+import { evidenceRoot, isolated, serviceUrl } from './config.js';
 
 export const SERVER_NAME = 'relay';
 /** The build injects this from package.json (esbuild define); under tsx it falls back to reading the file directly. */
@@ -38,17 +38,11 @@ export function relayContent(result: RelayCallResult) {
   return { content: [{ type: 'text' as const, text: result.text }, ...(result.image ? [{ type: 'image' as const, data: result.image.data, mimeType: result.image.mimeType }] : [])], isError: result.isError };
 }
 
-/** The project directory: the plugin passes Claude Code's; an unexpanded placeholder or nothing means the server's own working directory. */
-export function projectDirectory(env: NodeJS.ProcessEnv = process.env, cwd = process.cwd()): string {
-  const given = env.MCP_RELAY_PROJECT;
-  return given && !given.includes('${') ? resolve(given) : cwd;
-}
-
 const readOnlyStatus: RelayToolAnnotations = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 const statusToolDefinition = {
   name: STATUS_TOOL,
   title: 'Show relay status',
-  description: 'List every guest this session holds, by the name relay_acquire answered, each with its VM lease (backend binding, guest state, renewal, console observation, last error), staging state and evidence path, plus the most guests the session may hold (`maxGuests`), the project directory, the VM service origin and the selected environment in use; active:false when no guest\'s lease is being renewed. Read-only; it does not touch the VMs.',
+  description: 'List every guest this session holds, by the name relay_acquire answered, each with its VM lease (backend binding, guest state, renewal, console observation, last error), staging state and evidence path, plus the most guests the session may hold (`maxGuests`), the evidence directory, the VM service origin and the selected environment in use; active:false when no guest\'s lease is being renewed. Read-only; it does not touch the VMs.',
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   annotations: readOnlyStatus,
 };
@@ -73,18 +67,18 @@ export const RELEASE_NOW_MS = 60000;
 /** How often the server checks that the process that started it is still there (DC-21). */
 export const PARENT_CHECK_MS = 2000;
 
-export interface RelayServerOptions { sessionId?: string; project?: string; manager?: () => RelayManager; onExit?: 'pause' | 'release' }
+export interface RelayServerOptions { sessionId?: string; outputRoot?: string; manager?: () => RelayManager; onExit?: 'pause' | 'release' }
 
 export function createRelayServer(options: RelayServerOptions = {}) {
   const sessionId = options.sessionId ?? process.env.MCP_RELAY_SESSION ?? randomUUID();
   const exit = options.onExit ?? onExit();
-  const project = options.project ?? projectDirectory();
+  const evidenceDir = options.outputRoot ? resolve(options.outputRoot) : evidenceRoot();
   let manager: RelayManager | undefined;
   // A selected environment (VM_ENVIRONMENT_FILE) binds the backend, the image
   // store and the state directories together; it is resolved once, at the
   // first call, so an invalid selection is reported rather than falling back.
   // Tests inject options.manager directly instead of a real RelayManager.
-  const get = options.manager ?? (() => manager ??= relayManagerFromProcess({ sessionId, project }));
+  const get = options.manager ?? (() => manager ??= relayManagerFromProcess({ sessionId, outputRoot: evidenceDir }));
   /**
    * The data relay_status reports, read-only. It reads the session's saved
    * guests first (host-only, no backend call), so a restarted relay reports the
@@ -92,7 +86,7 @@ export function createRelayServer(options: RelayServerOptions = {}) {
    */
   const statusPayload = async () => {
     const owned = get();
-    return { ...(await owned.loadedStatus()), project, service: owned.vm.baseUrl, environment: owned.environment?.identity };
+    return { ...(await owned.loadedStatus()), evidenceDir, service: owned.vm.baseUrl, environment: owned.environment?.identity };
   };
   // Cancels every in-flight tool call when shutdown gives up waiting for it.
   // Closing the transport would do the same at once, so shutdown never closes it first.
@@ -122,7 +116,7 @@ export function createRelayServer(options: RelayServerOptions = {}) {
   const cancel = (reason: string) => { shutdownController.abort(new Error(`Cancelled: ${reason}`)); };
   /** Pause renewal, or with MCP_RELAY_ON_EXIT=release release each guest directly, and release the owner locks without waiting for an in-flight operation; for shutdown only. */
   const pauseNow = async (reason: string) => { await (exit === 'release' ? manager?.releaseNow(reason) : manager?.pauseNow(reason)); };
-  return { server, sessionId, project, onExit: exit, cleanup, cancel, pauseNow, status: () => manager ? manager.status() : { active: false, guests: [], maxGuests: maxGuests() } };
+  return { server, sessionId, evidenceDir, onExit: exit, cleanup, cancel, pauseNow, status: () => manager ? manager.status() : { active: false, guests: [], maxGuests: maxGuests() } };
 }
 
 async function main(args: string[]): Promise<void> {

@@ -399,7 +399,17 @@ keeps the VM for a retry after space is freed.
 
 ## Configuration
 
-- `MCP_RELAY_PROJECT`: the project directory (the plugin passes Claude Code's). Evidence lands under `relay-evidence/<task>/` there. Every host file the relay reads, `relay_stage`'s `workspace` and `files[].local` and `relay_script`'s `localPath`, lies in this folder: a relative path resolves against it, an absolute path must already lie in it, and a path through a symlink is refused.
+### OS Sandbox Security Requirement
+
+`mcp-relay` intentionally provides **no** `MCP_RELAY_PROJECT` or working-directory allowlist. Instead, host filesystem boundaries are enforced by the operating system:
+
+- When running headless, unattended, or sandboxed agents, the `mcp-relay` `stdio` server process **MUST** be launched **inside the same OS-level sandbox** as the agent (for example, macOS Seatbelt / `sandbox-exec`, Linux container / namespace / `bubblewrap`, or a restricted OS user), with only the task's permitted host paths and evidence directory accessible and outbound access allowed to `machine-service`.
+- Never launch an unsandboxed `mcp-relay` process on behalf of a sandboxed agent; doing so would turn the relay into a confused deputy capable of reading host files outside the agent's sandbox.
+- `relay_stage` (`workspace`, `files[].local`) and `relay_script` (`localPath`) require existing **absolute host paths** with no `..` traversal segments or symlinks (symlinks at or inside a staged workspace are also refused).
+
+### Environment Variables
+
+- `MCP_RELAY_EVIDENCE_DIR`: optional absolute host path where evidence bundles (`<task>/`) are written; defaults to `<stateDir>/evidence` (`$MCP_RELAY_STATE_DIR/evidence`, `$XDG_STATE_HOME/mcp-relay/evidence`, or `~/.local/state/mcp-relay/evidence`), keeping source repositories clean. Unexpanded placeholders such as `${PLUGIN_DATA}` fall back to the default state directory.
 - `MCP_RELAY_SESSION`: an explicit session identity. By default each server process takes a fresh random one; a stable identity lets a restarted server reconcile and reattach the guests of the same identity.
 - `MCP_RELAY_URL`: the loopback machine-service origin, default `http://localhost:6240`. Non-loopback servers and redirects are refused; an instance on another Mac is reached only when discovery finds it.
 - `MACHINE_SERVICE_DISCOVERY`: how the other instances are found, `bonjour` (the default: `dns-sd -Z` on macOS, `avahi-browse` on Linux, else the relay's own multicast query) or `consul`, as for machine-service and machctl.

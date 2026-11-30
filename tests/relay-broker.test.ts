@@ -297,8 +297,7 @@ test('a relay run stages, runs and finishes through the broker, and its evidence
   const vm = new MachineService({ baseUrl: `http://127.0.0.1:${l.port}`, timeoutMs: 120000 });
   const registryPath = join(l.root, 'AGENTS.md');
   await writeFile(registryPath, '# Test registry\n\n## Using VMs\n\n| Machine | OS | Task Name | Agent | Project | Start Date |\n| -- | -- | -- | -- | -- | -- |\n\n## End\n');
-  const project = join(l.root, 'project'); await mkdir(project);
-  const manager = new RelayManager({ project, sessionId: randomUUID(), stateRoot: join(l.root, 'relay-state'), tartHome: join(l.root, 'tart'), tartPath: join(l.root, 'no-tart'), outputRoot: join(l.root, 'packages'), registry: new Registry(registryPath), vm, runtimeBundle: bundle, heartbeatMs: 60000, verifyDestroyed: async () => true });
+  const manager = new RelayManager({ sessionId: randomUUID(), stateRoot: join(l.root, 'relay-state'), tartHome: join(l.root, 'tart'), tartPath: join(l.root, 'no-tart'), outputRoot: join(l.root, 'packages'), registry: new Registry(registryPath), vm, runtimeBundle: bundle, heartbeatMs: 60000, verifyDestroyed: async () => true });
   let guestRoot: string | undefined;
   t.after(async () => { await manager.release().catch(() => {}); await manager.cleanup('test teardown').catch(() => {}); if (guestRoot) await rm(guestRoot, { recursive: true, force: true }); });
 

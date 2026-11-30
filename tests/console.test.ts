@@ -38,7 +38,7 @@ async function fixture(t: test.TestContext, kind: 'linux' | 'macos' = 'linux') {
     heartbeat: async () => ({ ...lease!, ttl_hours_remaining: 1 }),
     exec: async () => assert.fail('guest execution'), push: async () => assert.fail('push'), pull: async () => assert.fail('pull'), applications: async () => assert.fail('applications'),
   };
-  const options: ManagerOptions = { sessionId: 'test', project: root, stateRoot: root, tartHome: join(root, 'tart'), tartPath: join(root, 'no-tart'), registry: new Registry({ managedRoot: root }), vm, verifyDestroyed: async () => !lease };
+  const options: ManagerOptions = { sessionId: 'test', stateRoot: root, tartHome: join(root, 'tart'), tartPath: join(root, 'no-tart'), registry: new Registry({ managedRoot: root }), vm, verifyDestroyed: async () => !lease };
   const managers = [new RelayManager(options)];
   t.after(async () => { for (const manager of managers) await manager.cleanup('test'); await rm(root, { recursive: true, force: true }); });
   return { manager: managers[0], options, managers, calls, acquisitions, vm, get lease() { return lease!; }, setObservation: (v: Record<string, unknown>) => { observation = { ...observation, ...v }; }, lose: () => { loseOpen = true; } };
@@ -129,7 +129,7 @@ test('restoring under a different environment refuses before backend or viewer c
   await f.manager.acquire({ task: 'test', image: 'linux', extractions: [], vnc: true });
   await f.manager.cleanup('restart');
   const count = f.calls.length;
-  const other = new RelayManager({ ...f.options, tartHome: join(f.options.project, 'other-store') });
+  const other = new RelayManager({ ...f.options, tartHome: join(f.options.stateRoot!, 'other-store') });
   await assert.rejects(other.initialize(), /different or unknown VM environment/);
   assert.equal(f.calls.length, count);
 });

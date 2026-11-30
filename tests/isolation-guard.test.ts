@@ -70,8 +70,7 @@ test('a server a test starts gets only what the test names, whatever the runner 
   const saved = Object.assign({}, process.env);
   t.after(() => { for (const key of Object.keys(h.shell)) delete process.env[key]; Object.assign(process.env, saved); });
   Object.assign(process.env, h.shell);
-  const project = join(h.root, 'project'); await mkdir(project);
-  const transport = new StdioClientTransport({ command: process.execPath, args: [server], env: childEnvironment({ HOME: join(h.root, 'home'), MCP_RELAY_PROJECT: project, MCP_RELAY_STATE_DIR: join(h.root, 'state'), MCP_RELAY_URL: 'http://127.0.0.1:9' }) });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [server], env: childEnvironment({ HOME: join(h.root, 'home'), MCP_RELAY_STATE_DIR: join(h.root, 'state'), MCP_RELAY_URL: 'http://127.0.0.1:9' }) });
   const client = new Client({ name: 'isolation-guard', version: '0' });
   await client.connect(transport);
   t.after(() => client.close());
@@ -100,7 +99,7 @@ test('a server the tests start is refused the installed instance and has no defa
 
 test('in a test process the production factory supplies no default and refuses the installed instance', async t => {
   const h = await hostile(t);
-  const settings = { sessionId: 'guard', project: h.root };
+  const settings = { sessionId: 'guard' };
   assert.throws(() => relayManagerFromProcess(settings, { MCP_RELAY_ISOLATED: '1', HOME: h.root }), /a test gets no default/);
   assert.throws(() => relayManagerFromProcess(settings, { MCP_RELAY_ISOLATED: '1', HOME: h.root, MCP_RELAY_URL: 'http://localhost:6240' }), /installed machine-service/);
   // The test runner itself carries the flag (scripts/test.mjs).
@@ -137,7 +136,7 @@ test('in a test process durable-machine discovery runs only through an injected 
   const env = { MCP_RELAY_ISOLATED: '1', HOME: join(h.root, 'home'), MCP_RELAY_URL: 'http://127.0.0.1:9', MCP_RELAY_STATE_DIR: join(h.root, 'state') };
   for (const mode of ['bonjour', 'consul']) {
     process.env.MACHINE_SERVICE_DISCOVERY = mode;
-    const manager = relayManagerFromProcess({ sessionId: `discovery-${mode}`, project: h.root }, env);
+    const manager = relayManagerFromProcess({ sessionId: `discovery-${mode}` }, env);
     t.after(() => manager.cleanup('discovery guard'));
     await assert.rejects(manager.durableOwner('Build-Mac-1'), new RegExp(`MCP_RELAY_ISOLATED=1: .*injected.*real ${mode} discovery`), mode);
     await assert.rejects(manager.acquire({ machine: 'Build-Mac-1', task: 'discovery-guard', extractions: [], ttlHours: 0.5 } as any), /MCP_RELAY_ISOLATED=1: .*injected/, mode);

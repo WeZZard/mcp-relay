@@ -13,7 +13,7 @@ home as an extraction before any work. relay_acquire answers the guest's name,
 `guest`; name it in every later call on that guest. Several guests may run at
 once, and finishing one leaves the others running. Stage the runtime and the support the task needs.
 Run everything with relay_script: a shell, JavaScript, TypeScript or Python
-script, given inline (`inline: true`, `code`) or as a project file
+script, given inline (`inline: true`, `code`) or as an absolute host file
 (`inline: false`, `localPath`). A command is a shell script. Drive the desktop
 and browsers from a script through the software the image lists, such as
 cua-driver's command line or Playwright; relay_probe with `scope: "guest"`

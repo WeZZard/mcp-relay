@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, rm, cp, access, statfs } from 'node:fs/promises';
-import { join, resolve } from 'node:path';
-import { GUEST_NETWORKS, capacityWait, guestNetwork, localTartHost, maxGuests, relayStateRoot, type GuestNetwork } from './config.js';
+import { isAbsolute, join, resolve } from 'node:path';
+import { GUEST_NETWORKS, capacityWait, evidenceRoot, guestNetwork, localTartHost, maxGuests, relayStateRoot, type GuestNetwork } from './config.js';
 import { fileURLToPath } from 'node:url';
 import { Relay, type Session, type SnapshotsRequest, type StepDescription } from '@wezzard/relay-driver-host-sdk';
 import { MachineService, MachineServiceError, expectMachineService, machineServiceFromProcess, type VmLease, type VmBackend, type RequestOptions } from './machine-service.js';
@@ -56,7 +56,7 @@ interface BackendBinding { machine_id?: string; endpoint: string; tartHome?: str
 interface Enclosure {
   backend?: BackendBinding;
   /** The VM image, or for a durable machine its name. */
-  purpose: string; task: string; image: string; project: string; startedAt: string;
+  purpose: string; task: string; image: string; startedAt: string;
   /** A durable machine's name; absent for a VM (docs/durable-machines.md). */
   machine?: string;
   /** Why a durable machine's runs take snapshots or not, from its cua-driver daemon (DC-32). */
@@ -118,7 +118,7 @@ export type ManagerBackend =
   | { environment?: undefined; vm: VmBackend; registry: Registry; stateRoot: string; tartHome: string; tartPath: string };
 export type ManagerOptions = ManagerSettings & ManagerBackend;
 export interface ManagerSettings {
-  sessionId: string; project: string; outputRoot?: string; runtimeBundle?: string; heartbeatMs?: number; verifyDestroyed?: (vm: string) => Promise<boolean>; localTart?: boolean;
+  sessionId: string; outputRoot?: string; runtimeBundle?: string; heartbeatMs?: number; verifyDestroyed?: (vm: string) => Promise<boolean>; localTart?: boolean;
   /** How far each renewal extends the lease at machine-service; default RENEWAL_WINDOW_MS. */
   renewalWindowMs?: number;
   /** The network every guest is acquired on; default MCP_RELAY_GUEST_NETWORK, read at each acquisition (DC-17). */
@@ -213,7 +213,7 @@ function originUnavailable(error: unknown): boolean {
  * rules also lives in the `relay_probe` and `relay_acquire` descriptions,
  * because not every MCP client surfaces server instructions to the model.
  */
-export const instructions = 'This server offers fourteen tools for guests, machines that run the work you choose to run there: VMs from an image, or durable machines, real Macs named with `machine`: relay_search, relay_probe, relay_acquisition_capabilities, relay_acquire, relay_stage, the run tool relay_script, relay_image, relay_extract, relay_finish, relay_release, relay_console_resolve, relay_console_open, relay_console_cancel and relay_status. relay_script runs a shell, JavaScript, TypeScript or Python script, given inline or as a project file; a command is a shell script, and the script drives whatever the image lists, such as cua-driver, Playwright or Chrome DevTools, through their own libraries or command lines. Staging needs only Node.js in the guest, and a run takes before and after snapshots only when the image lists capture software (cua-driver). Evidence is automatic, and a run\'s after-image is returned as pending and downloaded in the background, so call relay_image with the imageId when you need to see it. Acquire one guest for each machine your work needs; several guests may run at once, up to the session\'s limit that relay_status reports. relay_acquire answers each guest\'s name, `guest`, and every call that acts on a guest names it with `guest`. Calls on different guests run at the same time; calls on one guest keep their order. Work each guest in order: relay_probe, then relay_acquire, then relay_stage, then relay_script, then relay_image or relay_extract as needed, then relay_finish or relay_release; finishing or releasing one guest leaves the others running. Always call relay_finish or relay_release explicitly for every guest before you return an answer; ending the session never finishes a guest: it pauses lease renewal and keeps the VMs or, where the relay is set up to, releases them, and the backend\'s own expiry is the last-resort safeguard. A refused, uncertain or nonzero operation keeps the VM so you can diagnose and submit a corrected operation; never replay input whose effect is uncertain. A tool result, an attached image or a verified evidence package, is evidence for a human reviewer, never the review itself. A durable machine is a real Mac on the home network, leased whole for one session: it is not isolated from the home network, a CI job on it holds its lease like any other client and never shares its desktop with yours, and its runs take snapshots only while its cua-driver daemon holds Screen Recording. The relay never targets its own host\'s display and offers no video or spawn API. Every tool\'s text result is capped at 50 KiB / 2000 lines; a larger result is retained whole in a local file the result names.';
+export const instructions = 'This server offers fourteen tools for guests, machines that run the work you choose to run there: VMs from an image, or durable machines, real Macs named with `machine`: relay_search, relay_probe, relay_acquisition_capabilities, relay_acquire, relay_stage, the run tool relay_script, relay_image, relay_extract, relay_finish, relay_release, relay_console_resolve, relay_console_open, relay_console_cancel and relay_status. relay_script runs a shell, JavaScript, TypeScript or Python script, given inline or as a host file; a command is a shell script, and the script drives whatever the image lists, such as cua-driver, Playwright or Chrome DevTools, through their own libraries or command lines. Staging needs only Node.js in the guest, and a run takes before and after snapshots only when the image lists capture software (cua-driver). Evidence is automatic, and a run\'s after-image is returned as pending and downloaded in the background, so call relay_image with the imageId when you need to see it. Acquire one guest for each machine your work needs; several guests may run at once, up to the session\'s limit that relay_status reports. relay_acquire answers each guest\'s name, `guest`, and every call that acts on a guest names it with `guest`. Calls on different guests run at the same time; calls on one guest keep their order. Work each guest in order: relay_probe, then relay_acquire, then relay_stage, then relay_script, then relay_image or relay_extract as needed, then relay_finish or relay_release; finishing or releasing one guest leaves the others running. Always call relay_finish or relay_release explicitly for every guest before you return an answer; ending the session never finishes a guest: it pauses lease renewal and keeps the VMs or, where the relay is set up to, releases them, and the backend\'s own expiry is the last-resort safeguard. A refused, uncertain or nonzero operation keeps the VM so you can diagnose and submit a corrected operation; never replay input whose effect is uncertain. A tool result, an attached image or a verified evidence package, is evidence for a human reviewer, never the review itself. A durable machine is a real Mac on the home network, leased whole for one session: it is not isolated from the home network, a CI job on it holds its lease like any other client and never shares its desktop with yours, and its runs take snapshots only while its cua-driver daemon holds Screen Recording. The relay never targets its own host\'s display and offers no video or spawn API. Every tool\'s text result is capped at 50 KiB / 2000 lines; a larger result is retained whole in a local file the result names.';
 
 /** relay_release's diagnostic when this session owns no lease. */
 export const NO_OWNED_LEASE = 'This session owns no lease: it holds no guest, so nothing was released. Each server process has its own session identity (a new random one unless MCP_RELAY_SESSION sets it); a lease acquired under another identity is not visible here. Restart the server with that MCP_RELAY_SESSION to reconcile and release it, or let the backend TTL expire it.';
@@ -234,9 +234,10 @@ export const NO_OWNED_LEASE = 'This session owns no lease: it holds no guest, so
  * (config.serviceUrl, DC-61).
  */
 export function relayManagerFromProcess(settings: ManagerSettings, env: NodeJS.ProcessEnv = process.env): RelayManager {
+  const outputRoot = settings.outputRoot ?? evidenceRoot({ env });
   const environment = selectedEnvironment(env);
-  if (environment) return new RelayManager({ ...settings, environment });
-  return new RelayManager({ ...settings, vm: machineServiceFromProcess(env, undefined), registry: new Registry({ env }), stateRoot: relayStateRoot({ env }),
+  if (environment) return new RelayManager({ ...settings, outputRoot, environment });
+  return new RelayManager({ ...settings, outputRoot, vm: machineServiceFromProcess(env, undefined), registry: new Registry({ env }), stateRoot: relayStateRoot({ env }),
     tartHome: env.TART_HOME ?? join(env.HOME ?? homedir(), '.tart'), tartPath: env.TART ?? 'tart' });
 }
 
@@ -249,6 +250,8 @@ export class RelayManager {
   readonly localTart: boolean;
   readonly registry: Registry;
   readonly root: string;
+  /** Base host directory where task evidence directories are created (`MCP_RELAY_EVIDENCE_DIR` or `<stateRoot>/evidence`). */
+  readonly outputRoot: string;
   /** The most guests this session holds at once (DC-20). */
   readonly maxGuests: number;
   /** How long an acquisition waits for a host at capacity, and how often it is asked again (DC-22). */
@@ -278,8 +281,10 @@ export class RelayManager {
     this.capacityRetryMs = options.capacityRetryMs ?? CAPACITY_RETRY_MS;
     if (!Number.isFinite(this.capacityWaitMs) || this.capacityWaitMs < 0 || !Number.isFinite(this.capacityRetryMs) || this.capacityRetryMs <= 0) throw new Error('capacityWaitMs must be nonnegative and capacityRetryMs positive');
     this.vm = options.vm ?? new MachineService({ environment: options.environment! });
-    this.registry = options.registry ?? new Registry({ managedRoot: options.environment!.profile.relayStateDir });
-    this.root = join(this.environment?.profile.relayStateDir ?? options.stateRoot!, hash(options.sessionId).slice(0, 32));
+    const stateRoot = this.environment?.profile.relayStateDir ?? options.stateRoot!;
+    this.registry = options.registry ?? new Registry({ managedRoot: this.environment!.profile.relayStateDir });
+    this.root = join(stateRoot, hash(options.sessionId).slice(0, 32));
+    this.outputRoot = options.outputRoot ? resolve(options.outputRoot) : join(stateRoot, 'evidence');
   }
   /** How this manager finds instances: its mode and its test seams (DC-35, DC-67). */
   private discoveryOptions(): DiscoveryOptions {
@@ -556,14 +561,17 @@ export class RelayManager {
   }
   consoleCancel(input: ConsoleAttemptInput, signal?: AbortSignal) { return this.onGuest(input.guest, found => found.consoleOperation('cancel', input, signal)); }
   /**
-   * A host path the relay reads: relative to the project folder, or absolute
-   * and already in it; no symlink at or below the folder (DC-15).
+   * Validate a host path the relay reads: must be an absolute path without `..`
+   * segments or symlinks (filesystem isolation is enforced by the OS sandbox
+   * surrounding the relay process).
    */
-  async projectPath(path: string, label: string) {
-    if (typeof path !== 'string' || !path) throw new Error(`${label} must name a host path in the project folder`);
-    const project = resolve(this.options.project), target = resolve(project, path);
-    try { await assertHostPath(project, target); }
-    catch (error) { throw new Error(`${label} ${path} must lie in the project folder ${project}, without symlinks: ${error instanceof Error ? error.message : String(error)}`, { cause: error }); }
+  async hostPath(path: string, label: string) {
+    if (typeof path !== 'string' || !path || path.includes('\0')) throw new Error(`${label} must name an absolute host path`);
+    if (!isAbsolute(path)) throw new Error(`${label} ${path} must be an absolute host path`);
+    if (path.split(/[\\/]/).includes('..')) throw new Error(`${label} ${path} must not contain '..'`);
+    const target = resolve(path);
+    try { await assertHostPath(target, target); }
+    catch (error) { throw new Error(`${label} ${path} must be an existing non-symlink host path: ${error instanceof Error ? error.message : String(error)}`, { cause: error }); }
     return target;
   }
   reason(because: string) { if (typeof because !== 'string' || !because.trim() || because.length > 4000) throw new Error('reason must be nonblank and at most 4000 characters'); }
@@ -1056,13 +1064,13 @@ class Guest {
     const purpose = `relay-${input.task}-${randomUUID().slice(0, 8)}`;
     const startedAt = new Date().toISOString();
     const stamp = startedAt.slice(0, 19).replace(/[T:]/g, '-') + '-Z';
-    const project = this.m.options.project, environment = this.m.environment;
-    const hostRoot = join(this.m.options.outputRoot ?? resolve(project, 'relay-evidence'), purpose);
+    const environment = this.m.environment;
+    const hostRoot = join(this.m.outputRoot, purpose);
     const subject = input.machine ?? input.image!;
     const first = targets[0]!;
-    const row: RegistryRow = { machine: owner ? `${input.machine} (durable, ${owner.origin}; ${purpose})` : environment ? `${environment.profile.vmServiceUrl} (${environment.profile.id}; ${purpose})` : first.remote ? `${first.binding.instance} (machine-service ${first.binding.endpoint}; ${purpose})` : `127.0.0.1 (machine-service ${purpose})`, os: owner ? 'macos (durable)' : subject, taskName: purpose, agent: `mcp-relay ${this.m.options.sessionId}`, project: resolve(project), startDate: stamp };
+    const row: RegistryRow = { machine: owner ? `${input.machine} (durable, ${owner.origin}; ${purpose})` : environment ? `${environment.profile.vmServiceUrl} (${environment.profile.id}; ${purpose})` : first.remote ? `${first.binding.instance} (machine-service ${first.binding.endpoint}; ${purpose})` : `127.0.0.1 (machine-service ${purpose})`, os: owner ? 'macos (durable)' : subject, taskName: purpose, agent: `mcp-relay ${this.m.options.sessionId}`, project: this.m.outputRoot, startDate: stamp };
     // A durable guest's root moves under the lease's workspace once the lease names it (DC-31).
-    const e: Enclosure = this.enclosure = { backend: first.binding, purpose, task: input.task, image: subject, ...(input.machine ? { machine: input.machine } : {}), project, startedAt, guestRoot: `/var/tmp/${stamp}-mcp-relay-${purpose}`, hostRoot, ttlHours, extractions: input.extractions, fullWorkspace: input.fullWorkspace ?? false, row, staged: false };
+    const e: Enclosure = this.enclosure = { backend: first.binding, purpose, task: input.task, image: subject, ...(input.machine ? { machine: input.machine } : {}), startedAt, guestRoot: `/var/tmp/${stamp}-mcp-relay-${purpose}`, hostRoot, ttlHours, extractions: input.extractions, fullWorkspace: input.fullWorkspace ?? false, row, staged: false };
     // The owner is bound before each attempt, so a refusal is checked on the instance that refused (DC-77).
     const bind = (target: Target) => { this.owner = target.remote ? target.backend : undefined; e.backend = target.binding; if (target.reason) e.chosen = { instance: target.binding.instance ?? null, machine_id: target.binding.machine_id ?? null, reason: target.reason }; };
     bind(first);
@@ -1232,11 +1240,10 @@ class Guest {
     if (e.delivered) throw new Error('Evidence already sealed; release this VM explicitly');
     if (input.resetRecording || e.pendingReset) await this.resetRecording();
     if (e.staged && (input.workspace || input.files?.length)) throw new Error('Runtime already staged; use a shell relay_script with diagnostic: true for repairs, or stage with only corrected executable paths');
-    // Every host path is checked before anything reaches the guest (DC-15).
-    const project = resolve(this.m.options.project);
+    // Every host path is checked before anything reaches the guest.
     const files = [];
-    for (const file of input.files ?? []) files.push({ local: await this.m.projectPath(file.local, 'files[].local'), path: file.path });
-    const workspace = input.workspace === undefined ? undefined : await this.m.projectPath(input.workspace, 'workspace');
+    for (const file of input.files ?? []) files.push({ local: await this.m.hostPath(file.local, 'files[].local'), path: file.path });
+    const workspace = input.workspace === undefined ? undefined : await this.m.hostPath(input.workspace, 'workspace');
     const bundle = this.m.options.runtimeBundle ?? fileURLToPath(new URL('../dist/receiver.mjs', import.meta.url));
     await access(bundle);
     // The host decides once per lease whether its runs take snapshots (DC-13).
@@ -1258,8 +1265,8 @@ class Guest {
     if (e.staged) { await this.session?.close(); await this.attach(); return { staged: true, workspace: join(e.guestRoot, 'workspace'), owned: this.status(), files: [], extractions: e.extractions, snapshots: this.snapshotFacts(e) }; }
     await transfer.checked(['/bin/mkdir', '-p', join(e.guestRoot, 'workspace'), join(e.guestRoot, 'state')]);
     const staged = [await transfer.pushFile(bundle, join(e.guestRoot, 'receiver.mjs'))];
-    for (const file of files) staged.push(await transfer.pushFile(file.local, within(join(e.guestRoot, 'support'), file.path), project));
-    if (workspace) staged.push(...await transfer.pushTree(workspace, join(e.guestRoot, 'workspace'), project));
+    for (const file of files) staged.push(await transfer.pushFile(file.local, within(join(e.guestRoot, 'support'), file.path)));
+    if (workspace) staged.push(...await transfer.pushTree(workspace, join(e.guestRoot, 'workspace')));
     await this.log('stage', undefined, { files: staged, extractions: e.extractions });
     const relay = Relay.open(join(e.hostRoot, 'host', 'submissions'));
     this.transport = new VmTransport(transfer, e.guestRoot, join(e.hostRoot, 'host'), e.cuaDriver);
@@ -1357,7 +1364,7 @@ class Guest {
       result = await this.session.runCode(input.code, input.language as 'javascript', options);
     } else {
       if (!input.localPath || input.code !== undefined) throw new Error('relay_script with inline: false takes the script file as localPath, and no code');
-      const local = await this.m.projectPath(input.localPath, 'localPath');
+      const local = await this.m.hostPath(input.localPath, 'localPath');
       result = await this.session.runScript(local, join(e.guestRoot, 'scripts', `${randomUUID()}.${SCRIPT_EXTENSIONS[input.language]}`), input.language as 'javascript', options);
     }
     const outcome = result.outcome;
@@ -1666,7 +1673,7 @@ class Guest {
     const e = this.current();
     if (input.language !== 'shell' || input.snapshots?.group) throw new Error('A diagnostic run is a shell script and cannot join a snapshot group');
     // machine-service runs the script itself, so a script file is read here and sent as its text (DC-26).
-    const script = input.inline ? input.code : await readFile(await this.m.projectPath(input.localPath ?? '', 'localPath'), 'utf8');
+    const script = input.inline ? input.code : await readFile(await this.m.hostPath(input.localPath ?? '', 'localPath'), 'utf8');
     if (typeof script !== 'string') throw new Error('relay_script with inline: true takes the script as code, and no localPath');
     const executionId = `diagnostic-${randomUUID()}`;
     const { guest: _guest, ...requested } = input;

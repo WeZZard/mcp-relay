@@ -63,7 +63,7 @@ async function lab(t: TestContext, options: { refuseA?: boolean; aAcquirable?: b
   const browse = async () => [advertised('laptop', 'id-laptop', 7000), advertised('mac-a', 'id-mac-a', 7001), advertised('mac-b', 'id-mac-b', 7002), advertised('mac-c', 'id-mac-c', 7003)];
   const durableBackend = (origin: string): VmBackend => backends.get(origin) ?? ({ baseUrl: origin, health: async () => { throw new MachineServiceError(`machine-service /health: request failed: connect ECONNREFUSED ${origin}`); } } as unknown as VmBackend);
   const sessionId = randomUUID();
-  const make = (patch: Partial<ManagerOptions> = {}) => new RelayManager({ sessionId, project: root, stateRoot: join(root, 'state'), tartHome: join(root, 'tart'), tartPath: join(root, 'no-tart'), outputRoot: join(root, 'packages'),
+  const make = (patch: Partial<ManagerOptions> = {}) => new RelayManager({ sessionId, stateRoot: join(root, 'state'), tartHome: join(root, 'tart'), tartPath: join(root, 'no-tart'), outputRoot: join(root, 'packages'),
     registry: new Registry(registryPath), vm: laptop.backend, discovery: 'bonjour', bonjourBrowse: browse, durableBackend, secondLookMs: 0, localTart: true, capacityWaitMs: 0, heartbeatMs: 60000, ...patch } as ManagerOptions);
   const manager = make();
   t.after(() => manager.cleanup('test teardown').catch(() => {}));

@@ -48,7 +48,7 @@ const machines = async () => { const response = await instanceTransport(instance
 try { await machines(); } catch (error) { console.error(`live-check: ${error.message}`); process.exit(2); }
 const outDir = resolve(outArg);
 const server = join(dirname(fileURLToPath(import.meta.url)), '..', 'dist', 'server.mjs');
-await Promise.all(['project', 'home', 'relay'].map(name => mkdir(join(outDir, name), { recursive: true })));
+await Promise.all(['evidence', 'home', 'relay'].map(name => mkdir(join(outDir, name), { recursive: true })));
 ownRegistry(join(outDir, 'relay'), home);
 const log = line => appendFile(join(outDir, 'log.txt'), line + '\n').then(() => console.log(line));
 const steps = JSON.parse(await readFile(stepsFile, 'utf8'));
@@ -56,7 +56,7 @@ const steps = JSON.parse(await readFile(stepsFile, 'utf8'));
 const session = process.env.LIVE_CHECK_SESSION ?? `live-check-${Date.now()}`;
 const transport = new StdioClientTransport({
   command: process.execPath, args: [server],
-  env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: join(outDir, 'home'), MCP_RELAY_URL: instance.origin, TART_HOME: instance.tartHome, TART: tartPath, TART_NO_AUTO_PRUNE: '1', MCP_RELAY_STATE_DIR: join(outDir, 'relay'), MCP_RELAY_PROJECT: join(outDir, 'project'), MCP_RELAY_SESSION: session },
+  env: { PATH: process.env.PATH ?? '/usr/bin:/bin', HOME: join(outDir, 'home'), MCP_RELAY_URL: instance.origin, TART_HOME: instance.tartHome, TART: tartPath, TART_NO_AUTO_PRUNE: '1', MCP_RELAY_STATE_DIR: join(outDir, 'relay'), MCP_RELAY_EVIDENCE_DIR: join(outDir, 'evidence'), MCP_RELAY_SESSION: session },
   stderr: 'inherit',
 });
 const client = new Client({ name: 'mcp-relay-live-check', version: '1' });

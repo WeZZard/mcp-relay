@@ -3,8 +3,7 @@
     "relay": {
       "type": "stdio",
       "command": "node",
-      "args": ["${CLAUDE_PLUGIN_ROOT}/dist/server.mjs"],
-      "env": { "MCP_RELAY_PROJECT": "${CLAUDE_PROJECT_DIR}" }
+      "args": ["${CLAUDE_PLUGIN_ROOT}/dist/server.mjs"]
     }
   }
 }

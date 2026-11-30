@@ -105,7 +105,7 @@ test('status: the plugin loads, its tools carry the plugin-scoped names, and the
   const status = JSON.parse(run.toolResults[0]!.text);
   assert.equal(status.active, false);
   assert.equal(status.service, f.info.url, 'the server must be pointed at the fixture, never a real machine-service');
-  assert.equal(status.project, f.project);
+  assert.equal(status.evidenceDir, join(f.root, 'state', 'evidence'));
 });
 
 test('refusal: an invalid relay call is an error result from the strict contract, reported without a crash', { skip, timeout: 300_000 }, async t => {
@@ -134,9 +134,10 @@ test('lifecycle: acquire, stage, run one shell script and one inline JavaScript 
   assert.equal(run.code, 0, run.stderr);
   assert.deepEqual(run.toolUses.map(u => u.name), steps.map(([name]) => tool(name)), JSON.stringify(run.toolUses));
   for (const result of run.toolResults) assert.equal(result.isError, false, result.text);
-  const packages = (await readdir(join(f.project, 'relay-evidence'))).filter(name => name.startsWith('relay-e2e-exec-') && !name.includes('.'));
+  const evidenceBase = join(f.root, 'state', 'evidence');
+  const packages = (await readdir(evidenceBase)).filter(name => name.startsWith('relay-e2e-exec-') && !name.includes('.'));
   assert.equal(packages.length, 1, 'one evidence package');
-  const dir = join(f.project, 'relay-evidence', packages[0]!);
+  const dir = join(evidenceBase, packages[0]!);
   const verified = await verifyDeliveredPackage(dir);
   assert.equal(verified.deliveryVerified, true, JSON.stringify(verified));
   assert.equal(verified.execution, 'passed');
@@ -162,10 +163,11 @@ test('abandoned lease: a session that acquires and stops without finishing keeps
   const requests = await f.requests();
   assert.ok(requests.some(r => r.path === '/acquire'));
   assert.equal(requests.find(r => r.path.endsWith('/release')), undefined, 'session end must not release: the VM is retained for an explicit finish or release, and the machine-service TTL is the backstop');
-  const entries = await readdir(join(f.project, 'relay-evidence'));
+  const evidenceBase = join(f.root, 'state', 'evidence');
+  const entries = await readdir(evidenceBase);
   const purpose = entries.find(name => name.startsWith('relay-e2e-abandon-') && !name.includes('.'));
   assert.ok(purpose, entries.join(','));
-  const events = await Promise.all((await readdir(join(f.project, 'relay-evidence', purpose!, 'host', 'events'))).map(async name => JSON.parse(await readFile(join(f.project, 'relay-evidence', purpose!, 'host', 'events', name), 'utf8'))));
+  const events = await Promise.all((await readdir(join(evidenceBase, purpose!, 'host', 'events'))).map(async name => JSON.parse(await readFile(join(evidenceBase, purpose!, 'host', 'events', name), 'utf8'))));
   const paused = events.find(event => event.kind === 'renewal-paused');
   assert.ok(paused, JSON.stringify(events.map(event => event.kind)));
   assert.match(paused.details.reason, /session/i);
