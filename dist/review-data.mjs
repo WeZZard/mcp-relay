@@ -349,7 +349,57 @@ Original subprocess/action evidence (not an authoritative input-success verdict)
   ];
   const outputs = [];
   for (const path of files.filter((p) => p.startsWith("extractions/")).sort()) outputs.push({ path, bytes: (await lstat(join(root, path))).size });
-  return { snapshots, steps, incompleteGroups, findings, completeness, execution, details, outputs, reasons: { snapshots: snapshotReasons, execution: executionReasons, defects: defectReasons } };
+  const extractionReceipts = [];
+  for (const p of files.filter((f) => /^host\/extractions\/[^/]+\.json$/.test(f))) {
+    const raw = await readJson(root, p).catch(() => null);
+    if (!raw || !Array.isArray(raw.extractions)) continue;
+    const extractedAt = typeof raw.extractedAt === "string" ? raw.extractedAt : "";
+    const seqMatch = /-(\d+)(?:-[^.]+)?\.json$/.exec(p);
+    const seq = seqMatch ? Number(seqMatch[1]) : 0;
+    extractionReceipts.push({ path: p, extractedAt, seq, extractions: raw.extractions });
+  }
+  extractionReceipts.sort(
+    (a, b) => a.extractedAt.localeCompare(b.extractedAt) || a.seq - b.seq || a.path.localeCompare(b.path)
+  );
+  const latestByName = /* @__PURE__ */ new Map();
+  for (const receipt of extractionReceipts) {
+    for (const item of receipt.extractions) {
+      if (!item || typeof item !== "object") continue;
+      const name = typeof item.name === "string" ? item.name : "";
+      const guestPath = typeof item.path === "string" ? item.path : "";
+      if (!name || !guestPath) continue;
+      let pkgPath;
+      if (typeof item.packagePath === "string") {
+        try {
+          const checked = relativePath(item.packagePath);
+          if (checked.startsWith("extractions/")) pkgPath = checked;
+        } catch {
+        }
+      }
+      if (!pkgPath && typeof item.destination === "string") {
+        const marker = item.destination.indexOf("/extractions/");
+        if (marker !== -1) {
+          try {
+            const checked = relativePath(item.destination.slice(marker + 1));
+            if (checked.startsWith("extractions/")) pkgPath = checked;
+          } catch {
+          }
+        }
+      }
+      if (!pkgPath) continue;
+      const exists = files.includes(pkgPath) || files.some((f) => f.startsWith(`${pkgPath}/`));
+      if (!exists) continue;
+      const itemExtractedAt = typeof item.extractedAt === "string" ? item.extractedAt : receipt.extractedAt || void 0;
+      latestByName.set(name, {
+        name,
+        path: guestPath,
+        packagePath: pkgPath,
+        destination: join(root, pkgPath),
+        ...itemExtractedAt ? { extractedAt: itemExtractedAt } : {}
+      });
+    }
+  }
+  return { snapshots, steps, incompleteGroups, findings, completeness, execution, details, outputs, extractions: [...latestByName.values()], reasons: { snapshots: snapshotReasons, execution: executionReasons, defects: defectReasons } };
 }
 function explainFinding(finding, steps, byExecution) {
   const ofAction = (id) => steps.filter((s) => s.actionId === id).map((s) => s.id);

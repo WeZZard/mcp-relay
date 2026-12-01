@@ -129,7 +129,7 @@ relay_image {"target":{"source":"reference","imageId":"<returned-image-reference
 - Reference associations survive recording resets across the current owner's retained `previousEvidence` lineages. Local metadata and original recovery precede guest checks, so verified local recovery does not require a reachable guest. Foreign or guessed recording directories are not authorized.
 - After enclosure closure or sealing, the retrieval action reports `stale-reference` rather than reacquiring a VM. Delivered host-local originals remain inspectable through `read` and the verified package.
 - Normal successful finalization exports the declared consumer directory once. Single-image retrieval never calls `extractInternal` or produces a collector-directory extraction receipt.
-- Explicit retries of failed finalization retain earlier attempts. Named extractions and `fullWorkspace` exports use UUID destinations; finalization no longer reuses a fixed full-workspace destination.
+- Explicit retries of failed finalization and repeated extractions retain earlier attempts. Each extraction batch and `fullWorkspace` export writes into its own timestamped directory (`extractions/<YYYYMMDDTHHMMSSZ>-<seq>/`) preserving original filenames, while `host/extractions/<batchId>.json` records `extractedAt`, `packagePath`, and `destination` and finalization surfaces the latest delivered path per declaration.
 - Preserve immutable snapshot records, package integrity checks, incomplete-group reporting, independent execution grading, and verified VM destruction. Retrieval does not seal a package or imply human review.
 
 ## 7. Presentation and host dependencies

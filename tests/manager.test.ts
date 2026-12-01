@@ -273,18 +273,24 @@ test('real HTTP service, receiver and Registry: acquire → stage → exec/scrip
     assert.equal(result.outcome.kind, 'completed', JSON.stringify(result));
   }
   const extracted = await f.manager.extract(['artifact']);
+  assert.equal(extracted.length, 1);
+  assert.match(extracted[0].packagePath, /^extractions\/\d{8}T\d{6}Z-\d{2}\/artifact\.txt$/);
+  assert.match(extracted[0].extractedAt, /^\d{4}-\d{2}-\d{2}T/);
   assert.equal(extracted[0].facts.length, 1); assert.equal(await readFile(extracted[0].destination, 'utf8'), 'script artifact');
   await writeFile(join(acquired.workspace, 'artifact.txt'), 'artifact version two');
   const delivered = await f.manager.finish();
   assert.equal(await readFile(extracted[0].destination, 'utf8'), 'script artifact', 'finish must not overwrite earlier extraction');
-  const versions = await readdir(join(hostRoot, 'extractions/artifact'));
-  assert.equal(versions.length, 2);
-  assert.deepEqual((await Promise.all(versions.map(v => readFile(join(hostRoot, 'extractions/artifact', v), 'utf8')))).sort(), ['artifact version two', 'script artifact']);
+  const batches = (await readdir(join(hostRoot, 'extractions'))).sort();
+  const artifactBatches = batches.filter(b => !b.endsWith('-full-workspace'));
+  assert.equal(artifactBatches.length, 2);
+  assert.deepEqual((await Promise.all(artifactBatches.map(b => readFile(join(hostRoot, 'extractions', b, 'artifact.txt'), 'utf8')))).sort(), ['artifact version two', 'script artifact']);
   assert.equal(delivered.deliveryVerified, true); assert.equal(delivered.snapshots, 'complete'); assert.equal(delivered.execution, 'passed'); assert.equal('humanReview' in delivered, false, 'the relay performs no human review');
+  const latestArtifact = delivered.extractions?.find(item => item.name === 'artifact');
+  assert.ok(latestArtifact && await readFile(latestArtifact.destination, 'utf8') === 'artifact version two');
   assert.deepEqual(await verifyDeliveredPackage(hostRoot), delivered);
-  const workspaceVersions = await readdir(join(hostRoot, 'extractions/full-workspace'));
-  assert.equal(workspaceVersions.length, 1);
-  assert.equal(await readFile(join(hostRoot, 'extractions/full-workspace', workspaceVersions[0], 'seed.txt'), 'utf8'), 'workspace seed');
+  const workspaceBatches = batches.filter(b => b.endsWith('-full-workspace'));
+  assert.equal(workspaceBatches.length, 1);
+  assert.equal(await readFile(join(hostRoot, 'extractions', workspaceBatches[0], 'seed.txt'), 'utf8'), 'workspace seed');
   assert.equal((await readFile(join(f.root, 'captures.jsonl'), 'utf8')).trim().split('\n').length, 6);
   const retained = await readdir(join(hostRoot, 'host/requests'));
   assert.equal(retained.length, 3);
@@ -490,11 +496,14 @@ test('production tool boundary: saved source images, bounded recovery and one co
   const delivered = (await invoke({ action: 'finish', guest: G })).details as any;
   assert.equal(delivered.deliveryVerified, true); assert.equal(delivered.execution, 'failed');
   assert.deepEqual(await verifyDeliveredPackage(acquired.output), delivered);
-  assert.deepEqual(await readdir(join(acquired.output, 'extractions')), ['consumer']);
-  const exports = await readdir(join(acquired.output, 'extractions/consumer')); assert.equal(exports.length, 1);
-  const exported = join(acquired.output, 'extractions/consumer', exports[0]);
+  const batches = await readdir(join(acquired.output, 'extractions')); assert.equal(batches.length, 1);
+  assert.match(batches[0], /^\d{8}T\d{6}Z-\d{2}$/);
+  const exported = join(acquired.output, 'extractions', batches[0], 'consumer');
   assert.equal(await readFile(join(exported, 'result.txt'), 'utf8'), 'consumer output');
   assert.deepEqual(await readFile(join(exported, 'screenshot.png')), Buffer.from(png, 'base64'));
+  assert.deepEqual(delivered.extractions?.map((item: any) => ({ name: item.name, path: item.path, packagePath: item.packagePath })), [
+    { name: 'consumer', path: 'consumer', packagePath: `extractions/${batches[0]}/consumer` },
+  ]);
   await f.assertClean(); assert.equal(f.service.releaseCalls, 1);
 });
 
@@ -1165,8 +1174,9 @@ test('explicit release retains declared outputs already produced before a nonzer
   await writeFile(join(acquired.workspace, 'error.txt'), 'original failure evidence');
   const result = await f.manager.run(operation('failure', { code: sh([process.execPath, '-e', 'process.exit(1)']) }));
   await f.assertRetained(acquired.vm); await f.manager.release(); await f.assertClean();
-  const versions = await readdir(join(result.evidencePath, 'extractions', 'failure-log'));
-  assert.equal(await readFile(join(result.evidencePath, 'extractions', 'failure-log', versions[0]), 'utf8'), 'original failure evidence');
+  const batches = await readdir(join(result.evidencePath, 'extractions'));
+  assert.equal(batches.length, 1);
+  assert.equal(await readFile(join(result.evidencePath, 'extractions', batches[0], 'error.txt'), 'utf8'), 'original failure evidence');
   assert.equal((await verifyDeliveredPackage(result.evidencePath)).execution, 'failed');
 });
 
@@ -1382,17 +1392,18 @@ test('fullWorkspace retry preserves the first immutable export after package tra
   assert.ok(events.some(event => event.kind === 'archive-fallback' && /fixture archive transfer unavailable/.test(event.details.diagnostic)), 'the fallback and its reason are logged (AD-10)');
   f.service.archivePullFails = false;
   await f.assertRetained(acquired.vm);
-  const directory = join(acquired.output!, 'extractions/full-workspace');
-  const firstVersions = await readdir(directory); assert.equal(firstVersions.length, 1);
+  const directory = join(acquired.output!, 'extractions');
+  const firstVersions = (await readdir(directory)).filter(name => name.endsWith('-full-workspace')); assert.equal(firstVersions.length, 1);
   const original = join(directory, firstVersions[0], 'seed.txt');
   assert.equal(await readFile(original, 'utf8'), 'first workspace');
   assert.equal((await json(leaseFile(f.manager))).delivered, undefined);
   await writeFile(join(acquired.workspace, 'seed.txt'), 'repaired workspace');
   const delivered = await f.manager.finish();
   assert.equal(delivered.deliveryVerified, true);
-  const versions = await readdir(directory); assert.equal(versions.length, 2);
+  const versions = (await readdir(directory)).filter(name => name.endsWith('-full-workspace')); assert.equal(versions.length, 2);
   assert.equal(await readFile(original, 'utf8'), 'first workspace', 'retry must not overwrite prior export');
   assert.deepEqual((await Promise.all(versions.map(v => readFile(join(directory, v, 'seed.txt'), 'utf8')))).sort(), ['first workspace', 'repaired workspace']);
+  assert.equal(delivered.extractions?.find(item => item.name === 'full-workspace')?.packagePath, `extractions/${versions.sort()[1]}`);
   assert.deepEqual(await verifyDeliveredPackage(acquired.output!), delivered); await f.assertClean();
 });
 
@@ -1441,8 +1452,11 @@ test('R5: finish records a declared output that was never produced as incomplete
   const delivered: any = await f.manager.finish();
   assert.equal(delivered.deliveryVerified, true); assert.equal(delivered.execution, 'passed');
   assert.deepEqual(delivered.incompleteExtractions?.map((item: { name: string }) => item.name), ['missing'], 'the result names the output that could not be extracted');
-  const versions = await readdir(join(acquired.output!, 'extractions/artifact'));
-  assert.equal(await readFile(join(acquired.output!, 'extractions/artifact', versions[0]), 'utf8'), 'produced', 'the outputs that exist are still extracted');
+  const batches = await readdir(join(acquired.output!, 'extractions'));
+  assert.equal(batches.length, 1);
+  assert.equal(await readFile(join(acquired.output!, 'extractions', batches[0], 'artifact.txt'), 'utf8'), 'produced', 'the outputs that exist are still extracted');
+  assert.equal(delivered.extractions?.length, 1);
+  assert.equal(delivered.extractions?.[0].name, 'artifact');
   const events = await Promise.all((await readdir(join(acquired.output!, 'host/events'))).map(path => json(join(acquired.output!, 'host/events', path))));
   assert.equal(events.find(event => event.kind === 'extraction-incomplete')?.details.name, 'missing');
   await f.assertClean(); assert.equal(f.service.releaseCalls, 1);
@@ -1844,7 +1858,7 @@ test('two guests in one session run at the same time and finish independently, e
   const second_ = await f.manager.finish(undefined, second.guest);
   assert.equal(second_.deliveryVerified, true); assert.equal(second_.execution, 'passed');
   assert.deepEqual(await verifyDeliveredPackage(second.output!), second_);
-  const extracted = async (output: string) => { const dir = join(output, 'extractions', 'artifact'); return Promise.all((await readdir(dir)).map(name => readFile(join(dir, name), 'utf8'))); };
+  const extracted = async (output: string) => { const dir = join(output, 'extractions'); return Promise.all((await readdir(dir)).map(batch => readFile(join(dir, batch, 'artifact.txt'), 'utf8'))); };
   assert.deepEqual(await extracted(first.output!), ['one|one-again|one-last']);
   assert.deepEqual(await extracted(second.output!), ['two|two-again|two-after']);
   await f.assertClean(); assert.equal(f.service.releaseCalls, 2);
@@ -2082,4 +2096,77 @@ test('relay_stage asks for no screenshot when the image lists no capture softwar
   assert.equal(staged.snapshots.taken, false);
   assert.equal(await exists(join(f.root, 'probes.jsonl')), false);
   await f.manager.release(); await f.assertClean();
+});
+
+test('multi-pass and partial extractions land in timestamped batch dirs preserving filenames and finish returns latest per declaration', { timeout: 30000 }, async t => {
+  const f = await fixture(t);
+  const acquired = await f.manager.acquire(acquireInput({
+    extractions: [
+      { name: 'bundle', path: 'out/run-6.tar.gz' },
+      { name: 'manifest', path: 'run_manifest.json' },
+    ],
+  }));
+  const hostRoot = f.manager.guestStatus().output!;
+  await f.stage();
+  await mkdir(join(acquired.workspace, 'out'), { recursive: true });
+  await writeFile(join(acquired.workspace, 'out', 'run-6.tar.gz'), 'tar-v1');
+  await writeFile(join(acquired.workspace, 'run_manifest.json'), 'man-v1');
+  await f.manager.run(operation('step-1'));
+
+  const batch1 = await f.manager.extract(['bundle', 'manifest']);
+  assert.equal(batch1.length, 2);
+  assert.match(batch1[0].packagePath, /^extractions\/\d{8}T\d{6}Z-01\/out\/run-6\.tar\.gz$/);
+  assert.match(batch1[1].packagePath, /^extractions\/\d{8}T\d{6}Z-01\/run_manifest\.json$/);
+  assert.equal(batch1[0].extractedAt, batch1[1].extractedAt);
+
+  // Partial re-extraction of only bundle
+  await writeFile(join(acquired.workspace, 'out', 'run-6.tar.gz'), 'tar-v2');
+  const batch2 = await f.manager.extract(['bundle']);
+  assert.equal(batch2.length, 1);
+  assert.match(batch2[0].packagePath, /^extractions\/\d{8}T\d{6}Z-02\/out\/run-6\.tar\.gz$/);
+  assert.equal(await readFile(batch1[0].destination, 'utf8'), 'tar-v1');
+  assert.equal(await readFile(batch2[0].destination, 'utf8'), 'tar-v2');
+
+  // Final modifications before finish (batch 03)
+  await writeFile(join(acquired.workspace, 'out', 'run-6.tar.gz'), 'tar-v3');
+  await writeFile(join(acquired.workspace, 'run_manifest.json'), 'man-v2');
+  const delivered = await f.manager.finish();
+  assert.equal(delivered.deliveryVerified, true);
+  assert.equal(delivered.extractions?.length, 2);
+  const byName = new Map(delivered.extractions!.map(e => [e.name, e]));
+  assert.match(byName.get('bundle')!.packagePath, /^extractions\/\d{8}T\d{6}Z-03\/out\/run-6\.tar\.gz$/);
+  assert.match(byName.get('manifest')!.packagePath, /^extractions\/\d{8}T\d{6}Z-03\/run_manifest\.json$/);
+  assert.equal(await readFile(byName.get('bundle')!.destination, 'utf8'), 'tar-v3');
+  assert.equal(await readFile(byName.get('manifest')!.destination, 'utf8'), 'man-v2');
+  const receipts = (await readdir(join(hostRoot, 'host/extractions'))).sort();
+  assert.equal(receipts.length, 3);
+  const rcpt1 = await json(join(hostRoot, 'host/extractions', receipts[0]!));
+  assert.ok(rcpt1.extractedAt && rcpt1.batchId);
+  await f.assertClean();
+});
+
+test('overlapping declaration paths in one extraction batch split into sequential batches without overwriting', { timeout: 30000 }, async t => {
+  const f = await fixture(t);
+  const acquired = await f.manager.acquire(acquireInput({
+    extractions: [
+      { name: 'copy-a', path: 'logs/app.log' },
+      { name: 'copy-b', path: 'logs' },
+    ],
+  }));
+  await f.stage();
+  await mkdir(join(acquired.workspace, 'logs'), { recursive: true });
+  await writeFile(join(acquired.workspace, 'logs', 'app.log'), 'log-payload');
+  await f.manager.run(operation('step-1'));
+
+  const res = await f.manager.extract(['copy-a', 'copy-b']);
+  assert.equal(res.length, 2);
+  assert.match(res[0].packagePath, /-01\/logs\/app\.log$/);
+  assert.match(res[1].packagePath, /-02\/logs$/);
+  assert.equal(await readFile(res[0].destination, 'utf8'), 'log-payload');
+  assert.equal(await readFile(join(res[1].destination, 'app.log'), 'utf8'), 'log-payload');
+
+  const delivered = await f.manager.finish();
+  assert.equal(delivered.deliveryVerified, true);
+  assert.equal(delivered.extractions?.length, 2);
+  await f.assertClean();
 });

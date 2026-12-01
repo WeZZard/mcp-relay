@@ -9,12 +9,20 @@ export interface DeliverPackageOptions {
   sessionId: string;
   taskId: string;
 }
+export interface DeliveredExtraction {
+  name: string;
+  path: string;
+  packagePath: string;
+  destination: string;
+  extractedAt?: string;
+}
 export interface DeliveryResult {
   manifestPath: string;
   deliveryVerified: boolean;
   snapshots: "complete" | "incomplete";
   execution: "passed" | "failed" | "uncertain";
   findings: string[];
+  extractions?: DeliveredExtraction[];
 }
 type Obj = Record<string, any>;
 type Step = ReviewStep & { because?: string; actionId: string; inputMode: string };
@@ -29,6 +37,7 @@ type Analysis = {
   // Page-only evidence, kept out of trajectory.json so its schema is unchanged.
   details: Map<string, StepDetail>;
   outputs: { path: string; bytes: number }[];
+  extractions: DeliveredExtraction[];
   /** Why snapshots are not complete and execution has not passed, and the relay's own defects, in plain words, with the steps concerned and what the reader can do. */
   reasons: { snapshots: Reason[]; execution: Reason[]; defects: Reason[] };
 };
@@ -359,7 +368,55 @@ async function analyze(root: string, options: DeliverPackageOptions, files: stri
   ];
   const outputs: Analysis["outputs"] = [];
   for (const path of files.filter(p => p.startsWith("extractions/")).sort()) outputs.push({ path, bytes: (await lstat(join(root, path))).size });
-  return { snapshots, steps, incompleteGroups, findings, completeness, execution, details, outputs, reasons: { snapshots: snapshotReasons, execution: executionReasons, defects: defectReasons } };
+  const extractionReceipts: Array<{ path: string; extractedAt: string; seq: number; extractions: Obj[] }> = [];
+  for (const p of files.filter(f => /^host\/extractions\/[^/]+\.json$/.test(f))) {
+    const raw = await readJson(root, p).catch(() => null);
+    if (!raw || !Array.isArray(raw.extractions)) continue;
+    const extractedAt = typeof raw.extractedAt === "string" ? raw.extractedAt : "";
+    const seqMatch = /-(\d+)(?:-[^.]+)?\.json$/.exec(p);
+    const seq = seqMatch ? Number(seqMatch[1]) : 0;
+    extractionReceipts.push({ path: p, extractedAt, seq, extractions: raw.extractions });
+  }
+  extractionReceipts.sort((a, b) =>
+    a.extractedAt.localeCompare(b.extractedAt) || a.seq - b.seq || a.path.localeCompare(b.path)
+  );
+  const latestByName = new Map<string, DeliveredExtraction>();
+  for (const receipt of extractionReceipts) {
+    for (const item of receipt.extractions) {
+      if (!item || typeof item !== "object") continue;
+      const name = typeof item.name === "string" ? item.name : "";
+      const guestPath = typeof item.path === "string" ? item.path : "";
+      if (!name || !guestPath) continue;
+      let pkgPath: string | undefined;
+      if (typeof item.packagePath === "string") {
+        try {
+          const checked = relativePath(item.packagePath);
+          if (checked.startsWith("extractions/")) pkgPath = checked;
+        } catch {}
+      }
+      if (!pkgPath && typeof item.destination === "string") {
+        const marker = item.destination.indexOf("/extractions/");
+        if (marker !== -1) {
+          try {
+            const checked = relativePath(item.destination.slice(marker + 1));
+            if (checked.startsWith("extractions/")) pkgPath = checked;
+          } catch {}
+        }
+      }
+      if (!pkgPath) continue;
+      const exists = files.includes(pkgPath) || files.some(f => f.startsWith(`${pkgPath}/`));
+      if (!exists) continue;
+      const itemExtractedAt = typeof item.extractedAt === "string" ? item.extractedAt : (receipt.extractedAt || undefined);
+      latestByName.set(name, {
+        name,
+        path: guestPath,
+        packagePath: pkgPath,
+        destination: join(root, pkgPath),
+        ...(itemExtractedAt ? { extractedAt: itemExtractedAt } : {}),
+      });
+    }
+  }
+  return { snapshots, steps, incompleteGroups, findings, completeness, execution, details, outputs, extractions: [...latestByName.values()], reasons: { snapshots: snapshotReasons, execution: executionReasons, defects: defectReasons } };
 }
 
 // Each finding in plain words, with the steps it concerns and what the reader
@@ -391,7 +448,14 @@ function explainFinding(finding: string, steps: Step[], byExecution: Map<string,
 }
 
 function result(root: string, a: Analysis): DeliveryResult {
-  return { manifestPath: join(root, "manifest.json"), deliveryVerified: true, snapshots: a.completeness, execution: a.execution, findings: a.findings };
+  return {
+    manifestPath: join(root, "manifest.json"),
+    deliveryVerified: true,
+    snapshots: a.completeness,
+    execution: a.execution,
+    findings: a.findings,
+    ...(a.extractions.length ? { extractions: a.extractions } : {}),
+  };
 }
 
 /** The package's own files the review data lists: its seal, its opening note, and an earlier relay's derived files. */

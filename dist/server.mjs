@@ -24874,7 +24874,57 @@ Original subprocess/action evidence (not an authoritative input-success verdict)
   ];
   const outputs = [];
   for (const path of files.filter((p) => p.startsWith("extractions/")).sort()) outputs.push({ path, bytes: (await lstat4(join9(root, path))).size });
-  return { snapshots: snapshots2, steps, incompleteGroups, findings, completeness, execution, details, outputs, reasons: { snapshots: snapshotReasons, execution: executionReasons, defects: defectReasons } };
+  const extractionReceipts = [];
+  for (const p of files.filter((f) => /^host\/extractions\/[^/]+\.json$/.test(f))) {
+    const raw = await readJson(root, p).catch(() => null);
+    if (!raw || !Array.isArray(raw.extractions)) continue;
+    const extractedAt = typeof raw.extractedAt === "string" ? raw.extractedAt : "";
+    const seqMatch = /-(\d+)(?:-[^.]+)?\.json$/.exec(p);
+    const seq = seqMatch ? Number(seqMatch[1]) : 0;
+    extractionReceipts.push({ path: p, extractedAt, seq, extractions: raw.extractions });
+  }
+  extractionReceipts.sort(
+    (a, b) => a.extractedAt.localeCompare(b.extractedAt) || a.seq - b.seq || a.path.localeCompare(b.path)
+  );
+  const latestByName = /* @__PURE__ */ new Map();
+  for (const receipt of extractionReceipts) {
+    for (const item of receipt.extractions) {
+      if (!item || typeof item !== "object") continue;
+      const name = typeof item.name === "string" ? item.name : "";
+      const guestPath = typeof item.path === "string" ? item.path : "";
+      if (!name || !guestPath) continue;
+      let pkgPath;
+      if (typeof item.packagePath === "string") {
+        try {
+          const checked = relativePath(item.packagePath);
+          if (checked.startsWith("extractions/")) pkgPath = checked;
+        } catch {
+        }
+      }
+      if (!pkgPath && typeof item.destination === "string") {
+        const marker = item.destination.indexOf("/extractions/");
+        if (marker !== -1) {
+          try {
+            const checked = relativePath(item.destination.slice(marker + 1));
+            if (checked.startsWith("extractions/")) pkgPath = checked;
+          } catch {
+          }
+        }
+      }
+      if (!pkgPath) continue;
+      const exists = files.includes(pkgPath) || files.some((f) => f.startsWith(`${pkgPath}/`));
+      if (!exists) continue;
+      const itemExtractedAt = typeof item.extractedAt === "string" ? item.extractedAt : receipt.extractedAt || void 0;
+      latestByName.set(name, {
+        name,
+        path: guestPath,
+        packagePath: pkgPath,
+        destination: join9(root, pkgPath),
+        ...itemExtractedAt ? { extractedAt: itemExtractedAt } : {}
+      });
+    }
+  }
+  return { snapshots: snapshots2, steps, incompleteGroups, findings, completeness, execution, details, outputs, extractions: [...latestByName.values()], reasons: { snapshots: snapshotReasons, execution: executionReasons, defects: defectReasons } };
 }
 function explainFinding(finding, steps, byExecution) {
   const ofAction = (id2) => steps.filter((s) => s.actionId === id2).map((s) => s.id);
@@ -24908,7 +24958,14 @@ function explainFinding(finding, steps, byExecution) {
   return { stepIds: [], text: finding.replace(/^./, (c) => c.toUpperCase()) };
 }
 function result(root, a) {
-  return { manifestPath: join9(root, "manifest.json"), deliveryVerified: true, snapshots: a.completeness, execution: a.execution, findings: a.findings };
+  return {
+    manifestPath: join9(root, "manifest.json"),
+    deliveryVerified: true,
+    snapshots: a.completeness,
+    execution: a.execution,
+    findings: a.findings,
+    ...a.extractions.length ? { extractions: a.extractions } : {}
+  };
 }
 async function deliverPackage(rootDir, options) {
   const root = await rootPath(rootDir), files = await filesUnder(root);
@@ -36198,18 +36255,110 @@ VM state: ${JSON.stringify(this.status())}`, { cause: error2 });
     await this.save();
     await this.log("recording-resumed", void 0, { previousEvidence: e.previousEvidence });
   }
+  async nextExtractionBatch(suffix) {
+    const e = this.current();
+    const extractedAt = (/* @__PURE__ */ new Date()).toISOString();
+    e.extractionSeq = (e.extractionSeq ?? 0) + 1;
+    await this.save();
+    const stamp = extractedAt.replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+    const seq = String(e.extractionSeq).padStart(2, "0");
+    return { batchId: suffix ? `${stamp}-${seq}-${suffix}` : `${stamp}-${seq}`, extractedAt };
+  }
+  pathsOverlap(usedPaths, candidate) {
+    return usedPaths.some((u) => u === candidate || candidate.startsWith(`${u}/`) || u.startsWith(`${candidate}/`));
+  }
+  async hasAnyFile(dir) {
+    let entries;
+    try {
+      entries = await readdir7(dir, { withFileTypes: true });
+    } catch {
+      return false;
+    }
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        if (await this.hasAnyFile(join13(dir, entry.name))) return true;
+      } else {
+        return true;
+      }
+    }
+    return false;
+  }
+  async cleanupEmptyBatchDir(batchId) {
+    const batchDir = join13(this.current().hostRoot, "extractions", batchId);
+    if (!await this.hasAnyFile(batchDir)) {
+      await rm5(batchDir, { recursive: true, force: true }).catch(() => {
+      });
+    }
+  }
+  async writeExtractionReceipt(batch, extractions) {
+    await jsonFile(join13(this.current().hostRoot, "host", "extractions", `${batch.batchId}.json`), {
+      batchId: batch.batchId,
+      extractedAt: batch.extractedAt,
+      extractions
+    });
+  }
+  async pullDeclaredIntoBatch(declaration, batch) {
+    const e = this.current();
+    const packagePath = ["extractions", batch.batchId, ...declaration.path.split("/")].join("/");
+    const destination = within(join13(e.hostRoot, "extractions", batch.batchId), declaration.path);
+    try {
+      const facts = await this.transfer().pullVerified(within(join13(e.guestRoot, "workspace"), declaration.path), destination, join13(e.guestRoot, "workspace"), e.hostRoot);
+      return { ...declaration, packagePath, destination, extractedAt: batch.extractedAt, facts };
+    } catch (error2) {
+      await rm5(destination, { recursive: true, force: true }).catch(() => {
+      });
+      throw error2;
+    }
+  }
+  async extractFullWorkspace() {
+    const e = this.current();
+    const batch = await this.nextExtractionBatch("full-workspace");
+    const packagePath = `extractions/${batch.batchId}`;
+    const destination = join13(e.hostRoot, "extractions", batch.batchId);
+    try {
+      const facts = await this.transfer().pullVerified(join13(e.guestRoot, "workspace"), destination, e.guestRoot, e.hostRoot);
+      await this.writeExtractionReceipt(batch, [{ name: "full-workspace", path: ".", packagePath, destination, extractedAt: batch.extractedAt, facts }]);
+    } catch (error2) {
+      await this.cleanupEmptyBatchDir(batch.batchId);
+      throw error2;
+    }
+  }
   async extractInternal(names) {
-    const e = this.current(), transfer = this.transfer();
-    const results = [];
-    for (const name of names) {
+    const e = this.current();
+    const declarations = names.map((name) => {
       const declaration = e.extractions.find((item) => item.name === name);
       if (!declaration) throw new Error(`Undeclared extraction: ${name}`);
-      const destination = join13(e.hostRoot, "extractions", name, randomUUID8());
-      const facts = await transfer.pullVerified(within(join13(e.guestRoot, "workspace"), declaration.path), destination, join13(e.guestRoot, "workspace"), e.hostRoot);
-      results.push({ ...declaration, destination, facts });
+      return declaration;
+    });
+    if (!declarations.length) return [];
+    const results = [];
+    let batch = await this.nextExtractionBatch();
+    let usedPaths = [];
+    let batchResults = [];
+    try {
+      for (const declaration of declarations) {
+        if (this.pathsOverlap(usedPaths, declaration.path)) {
+          await this.writeExtractionReceipt(batch, batchResults);
+          batch = await this.nextExtractionBatch();
+          usedPaths = [];
+          batchResults = [];
+        }
+        const item = await this.pullDeclaredIntoBatch(declaration, batch);
+        usedPaths.push(declaration.path);
+        batchResults.push(item);
+        results.push(item);
+      }
+      await this.writeExtractionReceipt(batch, batchResults);
+      return results;
+    } catch (error2) {
+      if (batchResults.length) {
+        await this.writeExtractionReceipt(batch, batchResults).catch(() => {
+        });
+      } else {
+        await this.cleanupEmptyBatchDir(batch.batchId);
+      }
+      throw error2;
     }
-    await jsonFile(join13(e.hostRoot, "host", "extractions", `${randomUUID8()}.json`), { extractions: results });
-    return results;
   }
   async extract(names) {
     if (this.current().delivered) throw new Error("Evidence already sealed; no further extractions may modify it");
@@ -36225,33 +36374,71 @@ VM state: ${JSON.stringify(this.status())}`, { cause: error2 });
    */
   async extractForFinish() {
     const e = this.current(), incomplete = [];
-    for (const extraction of e.extractions) {
+    if (e.extractions.length) {
+      let batch = await this.nextExtractionBatch();
+      let usedPaths = [];
+      let batchResults = [];
       try {
-        await this.extractInternal([extraction.name]);
+        for (const extraction of e.extractions) {
+          try {
+            if (this.pathsOverlap(usedPaths, extraction.path)) {
+              await this.writeExtractionReceipt(batch, batchResults);
+              batch = await this.nextExtractionBatch();
+              usedPaths = [];
+              batchResults = [];
+            }
+            const item = await this.pullDeclaredIntoBatch(extraction, batch);
+            usedPaths.push(extraction.path);
+            batchResults.push(item);
+          } catch (error2) {
+            const source = within(join13(e.guestRoot, "workspace"), extraction.path);
+            const missing = /ENOENT: no such file or directory, lstat '([^']+)'/.exec(String(error2))?.[1];
+            if (!missing || !(source === missing || source.startsWith(`${missing}/`))) throw error2;
+            incomplete.push({ name: extraction.name, path: extraction.path, error: String(error2) });
+            await this.log("extraction-incomplete", void 0, { name: extraction.name, path: extraction.path, missing: true, error: String(error2) });
+          }
+        }
+        if (batchResults.length) await this.writeExtractionReceipt(batch, batchResults);
+        else await this.cleanupEmptyBatchDir(batch.batchId);
       } catch (error2) {
-        const source = within(join13(e.guestRoot, "workspace"), extraction.path);
-        const missing = /ENOENT: no such file or directory, lstat '([^']+)'/.exec(String(error2))?.[1];
-        if (!missing || !(source === missing || source.startsWith(`${missing}/`))) throw error2;
-        incomplete.push({ name: extraction.name, path: extraction.path, error: String(error2) });
-        await this.log("extraction-incomplete", void 0, { name: extraction.name, path: extraction.path, missing: true, error: String(error2) });
+        if (batchResults.length) await this.writeExtractionReceipt(batch, batchResults).catch(() => {
+        });
+        else await this.cleanupEmptyBatchDir(batch.batchId);
+        throw error2;
       }
     }
-    if (e.fullWorkspace) await this.transfer().pullVerified(join13(e.guestRoot, "workspace"), join13(e.hostRoot, "extractions", "full-workspace", randomUUID8()), e.guestRoot, e.hostRoot);
+    if (e.fullWorkspace) await this.extractFullWorkspace();
     return incomplete;
   }
   async extractAvailable() {
     const e = this.current();
-    for (const extraction of e.extractions) {
-      try {
-        await this.extractInternal([extraction.name]);
-      } catch (error2) {
-        await this.log("extraction-incomplete", void 0, { name: extraction.name, error: String(error2) }).catch(() => {
-        });
+    if (e.extractions.length) {
+      let batch = await this.nextExtractionBatch();
+      let usedPaths = [];
+      let batchResults = [];
+      for (const extraction of e.extractions) {
+        try {
+          if (this.pathsOverlap(usedPaths, extraction.path)) {
+            await this.writeExtractionReceipt(batch, batchResults);
+            batch = await this.nextExtractionBatch();
+            usedPaths = [];
+            batchResults = [];
+          }
+          const item = await this.pullDeclaredIntoBatch(extraction, batch);
+          usedPaths.push(extraction.path);
+          batchResults.push(item);
+        } catch (error2) {
+          await this.log("extraction-incomplete", void 0, { name: extraction.name, error: String(error2) }).catch(() => {
+          });
+        }
       }
+      if (batchResults.length) await this.writeExtractionReceipt(batch, batchResults).catch(() => {
+      });
+      else await this.cleanupEmptyBatchDir(batch.batchId);
     }
     if (e.fullWorkspace) {
       try {
-        await this.transfer().pullVerified(join13(e.guestRoot, "workspace"), join13(e.hostRoot, "extractions", "full-workspace", randomUUID8()), e.guestRoot, e.hostRoot);
+        await this.extractFullWorkspace();
       } catch (error2) {
         await this.log("workspace-incomplete", void 0, { error: String(error2) }).catch(() => {
         });
@@ -36668,14 +36855,14 @@ var relayTools = [
     action: "extract",
     title: "Extract declared outputs",
     annotations: acts(false),
-    description: "Pull one or more already-declared extraction outputs home early, by `names`. Only outputs declared on relay_acquire may be pulled; each pull verifies source and host hashes and rejects path traversal, symlinks, or a source that changed underneath it."
+    description: "Pull one or more already-declared extraction outputs home early, by `names`. Only outputs declared on relay_acquire may be pulled; outputs land inside a per-extraction timestamped directory (`extractions/<YYYYMMDDTHHMMSSZ>-<seq>/<relative-path>`) preserving original filenames, and each pull verifies source and host hashes and rejects path traversal, symlinks, or a source that changed underneath it, returning `destination`, `packagePath`, and `extractedAt`."
   },
   {
     name: "relay_finish",
     action: "finish",
     title: "Finish and deliver evidence",
     annotations: acts(false, true),
-    description: "Complete one guest's work: extract every declared output, deliver and verify a portable evidence package, then destroy the guest's VM and unregister it; the session's other guests keep running. The result reports delivery, snapshot completeness, execution outcome and human review as separate facts; a verified package is not a passing test, and a delivered package is not itself human approval. Call this, or relay_release, explicitly for every guest before you return, since ending the session does not do it for you. A declared output that was never produced is listed in `incompleteExtractions` and does not stop the delivery; any other failed extraction or delivery keeps the VM for a corrected attempt."
+    description: "Complete one guest's work: extract every declared output into a timestamped batch directory (`extractions/<YYYYMMDDTHHMMSSZ>-<seq>/<relative-path>`), deliver and verify a portable evidence package, then destroy the guest's VM and unregister it; the session's other guests keep running. The result returns `manifestPath` and `extractions` (each declared output's latest `name`, `path`, `packagePath`, `destination`, and `extractedAt`), and reports delivery, snapshot completeness, execution outcome and human review as separate facts; a verified package is not a passing test, and a delivered package is not itself human approval. Call this, or relay_release, explicitly for every guest before you return, since ending the session does not do it for you. A declared output that was never produced is listed in `incompleteExtractions` and does not stop the delivery; any other failed extraction or delivery keeps the VM for a corrected attempt."
   },
   {
     name: "relay_release",

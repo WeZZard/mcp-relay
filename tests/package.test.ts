@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtemp, mkdir, writeFile, readFile, rm, symlink, realpath, readdir } from "node:fs/promises";
+import { cp, mkdtemp, mkdir, writeFile, readFile, rm, symlink, realpath, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { deliverPackage, reviewData, verifyDeliveredPackage } from "../src/package.js";
@@ -454,4 +454,53 @@ test("step-only routing fallback rejects ambiguity but accepts one identity and 
     assert.equal(step.because, ambiguous ? undefined : "Fallback reason");
     assert.equal(step.expected, ambiguous ? undefined : "Fallback expectation");
   }
+});
+
+test("delivered extractions resolve latest batch per declaration and remain portable across copied packages", async t => {
+  const f = await fixture(t);
+  await rm(join(f.root, "extractions/app.log"));
+  await save(f.root, "extractions/20261130T190112Z-01/out/bundle.tar.gz", "bundle-v1");
+  await save(f.root, "extractions/20261130T190112Z-01/run_manifest.json", "man-v1");
+  await save(f.root, "extractions/20261130T190601Z-02/out/bundle.tar.gz", "bundle-v2");
+  await save(f.root, "host/extractions/20261130T190112Z-01.json", {
+    batchId: "20261130T190112Z-01",
+    extractedAt: "2026-11-30T19:01:12.000Z",
+    extractions: [
+      { name: "bundle", path: "out/bundle.tar.gz", packagePath: "extractions/20261130T190112Z-01/out/bundle.tar.gz", destination: "/stale-host/extractions/20261130T190112Z-01/out/bundle.tar.gz", extractedAt: "2026-11-30T19:01:12.000Z" },
+      { name: "manifest", path: "run_manifest.json", packagePath: "extractions/20261130T190112Z-01/run_manifest.json", destination: "/stale-host/extractions/20261130T190112Z-01/run_manifest.json", extractedAt: "2026-11-30T19:01:12.000Z" },
+    ],
+  });
+  await save(f.root, "host/extractions/20261130T190601Z-02.json", {
+    batchId: "20261130T190601Z-02",
+    extractedAt: "2026-11-30T19:06:01.000Z",
+    extractions: [
+      { name: "bundle", path: "out/bundle.tar.gz", packagePath: "extractions/20261130T190601Z-02/out/bundle.tar.gz", destination: "/stale-host/extractions/20261130T190601Z-02/out/bundle.tar.gz", extractedAt: "2026-11-30T19:06:01.000Z" },
+    ],
+  });
+
+  const delivered = await deliverPackage(f.root, options);
+  assert.deepEqual(delivered.extractions, [
+    {
+      name: "bundle",
+      path: "out/bundle.tar.gz",
+      packagePath: "extractions/20261130T190601Z-02/out/bundle.tar.gz",
+      destination: join(f.root, "extractions/20261130T190601Z-02/out/bundle.tar.gz"),
+      extractedAt: "2026-11-30T19:06:01.000Z",
+    },
+    {
+      name: "manifest",
+      path: "run_manifest.json",
+      packagePath: "extractions/20261130T190112Z-01/run_manifest.json",
+      destination: join(f.root, "extractions/20261130T190112Z-01/run_manifest.json"),
+      extractedAt: "2026-11-30T19:01:12.000Z",
+    },
+  ]);
+
+  const copiedRoot = await mkdtemp(join(await realpath(tmpdir()), "pi-relay-package-copy-"));
+  t.after(() => rm(copiedRoot, { recursive: true, force: true }));
+  await cp(f.root, copiedRoot, { recursive: true });
+  const verifiedCopy = await verifyDeliveredPackage(copiedRoot);
+  assert.equal(verifiedCopy.extractions?.[0].destination, join(copiedRoot, "extractions/20261130T190601Z-02/out/bundle.tar.gz"));
+  assert.equal(await readFile(verifiedCopy.extractions![0].destination, "utf8"), "bundle-v2");
+  assert.equal(await readFile(verifiedCopy.extractions![1].destination, "utf8"), "man-v1");
 });

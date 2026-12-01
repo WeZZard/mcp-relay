@@ -203,7 +203,9 @@ export async function runLifecycle(run: LiveRun, hooks: LifecycleHooks, support?
     const verification = await verifyPackage(manifest, packageRoot); await save('sdk-package-verification.json', verification);
     assert(verification.findings.every((f: any) => f.code === 'ok'), 'SDK verifyPackage findings');
     await save('package-verification.json', await verifyDeliveredPackage(packageRoot)); assert.equal(delivery.snapshots, 'complete'); assert.equal(delivery.execution, 'passed'); assert.equal(manifest.snapshots.length, 2);
-    const attachment = manifest.attachments.find((a: any) => a.path.startsWith('extractions/result.json/')); assert(attachment); const actual = await readFile(join(packageRoot, attachment.path)); assert.equal(sha(actual), sha(output)); assert.deepEqual(JSON.parse(actual.toString()), expected);
+    const attachment = delivery.extractions?.find((e: any) => e.name === 'result.json')
+      ? { path: delivery.extractions.find((e: any) => e.name === 'result.json').packagePath }
+      : manifest.attachments.find((a: any) => a.path.endsWith('/result.json')); assert(attachment); const actual = await readFile(join(packageRoot, attachment.path)); assert.equal(sha(actual), sha(output)); assert.deepEqual(JSON.parse(actual.toString()), expected);
     await save('output-verified.json', { path: join(packageRoot, attachment.path), sha256: sha(actual), matchesExpected: true });
   } catch (e) { failed = e; await save('error.json', { error: String(e), stack: (e as Error).stack, status: manager.status() }); }
   finally {

@@ -141,8 +141,9 @@ test('lifecycle: acquire, stage, run one shell script and one inline JavaScript 
   const verified = await verifyDeliveredPackage(dir);
   assert.equal(verified.deliveryVerified, true, JSON.stringify(verified));
   assert.equal(verified.execution, 'passed');
-  const copies = await readdir(join(dir, 'extractions', 'artifact'));
-  assert.equal(await readFile(join(dir, 'extractions', 'artifact', copies[0]!), 'utf8'), 'headless package and script');
+  const batches = await readdir(join(dir, 'extractions'));
+  assert.equal(await readFile(join(dir, 'extractions', batches[0]!, 'artifact.txt'), 'utf8'), 'headless package and script');
+  assert.equal(verified.extractions?.[0]?.name, 'artifact');
   const requests = await f.requests();
   assert.ok(requests.some(r => r.path === '/acquire'));
   assert.equal(requests.find(r => r.path.endsWith('/release'))?.body.reason, 'finished');
