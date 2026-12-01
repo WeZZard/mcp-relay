@@ -448,6 +448,7 @@ async function reviewData(rootDir) {
     steps: a.steps,
     details: Object.fromEntries(a.details),
     outputs: a.outputs,
+    ...a.extractions.length ? { extractions: a.extractions } : {},
     files: listed
   };
 }

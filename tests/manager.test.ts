@@ -2170,3 +2170,76 @@ test('overlapping declaration paths in one extraction batch split into sequentia
   assert.equal(delivered.extractions?.length, 2);
   await f.assertClean();
 });
+
+test('unchanged declared outputs extracted earlier are reused on finish while partially changed directories reuse unchanged inner files', { timeout: 30000 }, async t => {
+  const f = await fixture(t);
+  const acquired = await f.manager.acquire(acquireInput({
+    extractions: [
+      { name: 'bundle', path: 'out/run-6.tar.gz' },
+      { name: 'cases', path: 'cases' },
+    ],
+  }));
+  const hostRoot = f.manager.guestStatus().output!;
+  await f.stage();
+  await mkdir(join(acquired.workspace, 'out'), { recursive: true });
+  await mkdir(join(acquired.workspace, 'cases', 'c1'), { recursive: true });
+  await mkdir(join(acquired.workspace, 'cases', 'c2'), { recursive: true });
+  await writeFile(join(acquired.workspace, 'out', 'run-6.tar.gz'), 'unchanged-tar');
+  await writeFile(join(acquired.workspace, 'cases', 'c1', 'video.mp4'), 'video-1-unchanged');
+  await writeFile(join(acquired.workspace, 'cases', 'c2', 'video.mp4'), 'video-2-v1');
+  await f.manager.run(operation('step-1'));
+
+  const batch1 = await f.manager.extract(['bundle', 'cases']);
+  assert.equal(batch1.length, 2);
+
+  const requestsBeforeFinish = f.service.requests.length;
+  // Mutate only cases/c2 so bundle is wholly reused and cases/c1 is reused locally from batch1.
+  await writeFile(join(acquired.workspace, 'cases', 'c2', 'video.mp4'), 'video-2-v2');
+  const delivered = await f.manager.finish();
+  assert.equal(delivered.deliveryVerified, true);
+  const batches = (await readdir(join(hostRoot, 'extractions'))).sort();
+  assert.equal(batches.length, 2);
+  const byName = new Map(delivered.extractions!.map(e => [e.name, e]));
+  assert.equal(byName.get('bundle')!.packagePath, batch1[0].packagePath);
+  assert.match(byName.get('cases')!.packagePath, /^extractions\/\d{8}T\d{6}Z-02\/cases$/);
+  assert.equal(await readFile(join(byName.get('cases')!.destination, 'c1', 'video.mp4'), 'utf8'), 'video-1-unchanged');
+  assert.equal(await readFile(join(byName.get('cases')!.destination, 'c2', 'video.mp4'), 'utf8'), 'video-2-v2');
+
+  const events = await Promise.all((await readdir(join(hostRoot, 'host/events'))).map(p => json(join(hostRoot, 'host/events', p))));
+  assert.ok(events.some(e => e.kind === 'extraction-reused' && e.details?.name === 'bundle'));
+  assert.ok(events.some(e => e.kind === 'extraction-files-reused' && e.details?.name === 'cases' && e.details?.files === 1));
+  const tarPullsAfterExtract = f.service.requests.slice(requestsBeforeFinish).filter(r => r.path.endsWith('/pull') && r.body.remote_path.endsWith('run-6.tar.gz'));
+  assert.equal(tarPullsAfterExtract.length, 0, 'unchanged tar must not be pulled again');
+  await f.assertClean();
+});
+
+test('all-unchanged declared outputs create no new batch directory on finish and tampered host copies are never reused', { timeout: 30000 }, async t => {
+  // 1) All unchanged -> finish creates zero additional batches
+  const f1 = await fixture(t);
+  const a1 = await f1.manager.acquire(acquireInput({ extractions: [{ name: 'artifact', path: 'artifact.txt' }] }));
+  const host1 = f1.manager.guestStatus().output!;
+  await f1.stage();
+  await writeFile(join(a1.workspace, 'artifact.txt'), 'stable-bytes');
+  await f1.manager.run(operation('step-1'));
+  const ext1 = await f1.manager.extract(['artifact']);
+  const del1 = await f1.manager.finish();
+  assert.equal((await readdir(join(host1, 'extractions'))).length, 1);
+  assert.equal(del1.extractions?.[0].packagePath, ext1[0].packagePath);
+  await f1.assertClean();
+
+  // 2) Tampered host copy -> finish pulls a fresh verified batch
+  const f2 = await fixture(t);
+  const a2 = await f2.manager.acquire(acquireInput({ extractions: [{ name: 'artifact', path: 'artifact.txt' }] }));
+  const host2 = f2.manager.guestStatus().output!;
+  await f2.stage();
+  await writeFile(join(a2.workspace, 'artifact.txt'), 'authentic-bytes');
+  await f2.manager.run(operation('step-1'));
+  const ext2 = await f2.manager.extract(['artifact']);
+  await writeFile(ext2[0].destination, 'tampered-host-bytes');
+  const del2 = await f2.manager.finish();
+  assert.equal(del2.deliveryVerified, true);
+  assert.equal((await readdir(join(host2, 'extractions'))).length, 2);
+  assert.notEqual(del2.extractions?.[0].packagePath, ext2[0].packagePath);
+  assert.equal(await readFile(del2.extractions![0].destination, 'utf8'), 'authentic-bytes');
+  await f2.assertClean();
+});

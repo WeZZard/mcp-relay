@@ -5,7 +5,7 @@
  * wrappers over these exports.
  */
 export { RelayManager, relayManagerFromProcess, instructions, GUEST_NAME, DEFAULT_AFTER_INTERVAL_MS } from './manager.js';
-export type { ManagerOptions, ManagerSettings, ManagerBackend, AcquireInput, StageInput, RunInput, RunResult, Extraction, ConsoleAttemptInput, ConsoleOpenInput, GuestSelector, GuestStatus } from './manager.js';
+export type { ManagerOptions, ManagerSettings, ManagerBackend, AcquireInput, StageInput, RunInput, RunResult, Extraction, ExtractionResult, ConsoleAttemptInput, ConsoleOpenInput, GuestSelector, GuestStatus } from './manager.js';
 export { Registry, RegistryError, resolveRegistry, validateRegistryText } from './registry.js';
 export type { RegistryRow, RegistryOptions, RegistryResolution } from './registry.js';
 export { relayContract, relayParameters, relayActions, validateRelayInput, toolInputSchema } from './schema.js';
@@ -13,7 +13,7 @@ export type { RelayInput, RelayAction } from './schema.js';
 export { relayTools, relayToolInput, relayToolInputSchema, relayResultKind, relayJsonSchema, relayCall, renderRelayResult } from './surface.js';
 export type { RelayTool, RelayToolAnnotations, RelayCallResult, RelayRendered, RelayImageContent } from './surface.js';
 export { deliverPackage, verifyDeliveredPackage } from './package.js';
-export type { DeliverPackageOptions, DeliveryResult } from './package.js';
+export type { DeliverPackageOptions, DeliveryResult, DeliveredExtraction } from './package.js';
 export { MachineService, MachineServiceError, AcquireIndeterminateError, capacityRefusal, expectMachineService, SERVICE_NAME } from './machine-service.js';
 export type { VmLease, MachineList, VmImages, MachineServiceOptions, VmBackend } from './machine-service.js';
 export { probeLocal } from './probe.js';

@@ -372,14 +372,19 @@ settings from the profile.
 Default output is `relay-evidence/<unique-task>/` under the project, with
 `state/` (the guest journal, action records, receipts and snapshot PNGs),
 `host/` (reasons, submissions, transfer facts, receipts, diagnostics, image
-deliveries and lifecycle events), `extractions/` (declared files, including the
-page captures), `manifest.json`, which checksums everything, and `OPENING.txt`.
+deliveries and lifecycle events), `extractions/` (per-extraction timestamped
+batch directories `extractions/<YYYYMMDDTHHMMSSZ>-<seq>/<relative-path>`
+preserving original filenames; `relay_finish` reuses unchanged prior
+extractions when their host copies are intact and returns the latest
+`extractions` array with `name`, `path`, `packagePath`, `destination`, and
+`extractedAt`), `manifest.json`, which checksums everything, and `OPENING.txt`.
 The package is the raw evidence only; pi-secretary's computer-use extension
 shows its steps and verdicts beside the agent's session. The steps and verdicts
 are derived from the evidence when you review it, so an earlier package is reviewed with today's rules.
 A program that reads relay packages gets the same derivation from
 `@wezzard/mcp-relay/review-data`: `await reviewData(<directory>)` returns the
-steps (with each snapshot's package path), the verdicts and their reasons. No network, VM or external assets are
+steps (with each snapshot's package path), the verdicts, their reasons, and
+(when extraction receipts exist) the resolved `extractions`. No network, VM or external assets are
 needed. Diagnostic commands appear in the review data
 as command-only steps without screenshots. `finish` verifies the package before
 destroying the VM; a failed delivery removes only the derived files it created

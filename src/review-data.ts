@@ -6,7 +6,9 @@
 // verifyDeliveredPackage if its integrity matters. The trajectory viewer that
 // presents it lives in pi-secretary's computer-use extension (docs/design.md,
 // "Trajectory viewer moves out").
-import { reviewData as derive } from "./package.js";
+import { reviewData as derive, type DeliveredExtraction } from "./package.js";
+
+export type { DeliveredExtraction };
 
 export interface CommandOutput {
   exit?: number | null;
@@ -56,6 +58,8 @@ export interface ReviewData {
   details: Record<string, StepDetail>;
   /** Declared extractions, by package path. */
   outputs: { path: string; bytes: number }[];
+  /** Latest delivered extraction per declaration name, when extraction receipts exist. */
+  extractions?: DeliveredExtraction[];
   /** The package's own files, by package path: its seal, its opening note, and an earlier relay's derived files. */
   files: { path: string; bytes: number }[];
 }

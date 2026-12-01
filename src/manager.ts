@@ -12,7 +12,7 @@ import type { RelayGrant } from './relay-client.js';
 import { Transfer, assertHostPath, transientTransfer, type FileFact, type VmChannel } from './transfer.js';
 import type { ArchiveEntry, ArchiveRequest } from './archive.js';
 import { VmTransport } from './transport.js';
-import { command, hash, jsonFile, within } from './util.js';
+import { command, hash, inventory, jsonFile, within } from './util.js';
 import { deliverPackage, type DeliveryResult } from './package.js';
 import { probeLocal } from './probe.js';
 import { acquireOwnerLock, type OwnerLock } from './owner-lock.js';
@@ -221,7 +221,7 @@ function originUnavailable(error: unknown): boolean {
  * rules also lives in the `relay_probe` and `relay_acquire` descriptions,
  * because not every MCP client surfaces server instructions to the model.
  */
-export const instructions = 'This server offers fourteen tools for guests, machines that run the work you choose to run there: VMs from an image, or durable machines, real Macs named with `machine`: relay_search, relay_probe, relay_acquisition_capabilities, relay_acquire, relay_stage, the run tool relay_script, relay_image, relay_extract, relay_finish, relay_release, relay_console_resolve, relay_console_open, relay_console_cancel and relay_status. relay_script runs a shell, JavaScript, TypeScript or Python script, given inline or as a host file; a command is a shell script, and the script drives whatever the image lists, such as cua-driver, Playwright or Chrome DevTools, through their own libraries or command lines. Staging needs only Node.js in the guest, and a run takes before and after snapshots only when the image lists capture software (cua-driver). Evidence is automatic, and a run\'s after-image is returned as pending and downloaded in the background, so call relay_image with the imageId when you need to see it. Acquire one guest for each machine your work needs; several guests may run at once, up to the session\'s limit that relay_status reports. relay_acquire answers each guest\'s name, `guest`, and every call that acts on a guest names it with `guest`. Calls on different guests run at the same time; calls on one guest keep their order. Work each guest in order: relay_probe, then relay_acquire, then relay_stage, then relay_script, then relay_image or relay_extract as needed, then relay_finish or relay_release; finishing or releasing one guest leaves the others running. Always call relay_finish or relay_release explicitly for every guest before you return an answer; ending the session never finishes a guest: it pauses lease renewal and keeps the VMs or, where the relay is set up to, releases them, and the backend\'s own expiry is the last-resort safeguard. A refused, uncertain or nonzero operation keeps the VM so you can diagnose and submit a corrected operation; never replay input whose effect is uncertain. A tool result, an attached image or a verified evidence package, is evidence for a human reviewer, never the review itself. A durable machine is a real Mac on the home network, leased whole for one session: it is not isolated from the home network, a CI job on it holds its lease like any other client and never shares its desktop with yours, and its runs take snapshots only while its cua-driver daemon holds Screen Recording. The relay never targets its own host\'s display and offers no video or spawn API. Every tool\'s text result is capped at 50 KiB / 2000 lines; a larger result is retained whole in a local file the result names.';
+export const instructions = 'This server offers fourteen tools for guests, machines that run the work you choose to run there: VMs from an image, or durable machines, real Macs named with `machine`: relay_search, relay_probe, relay_acquisition_capabilities, relay_acquire, relay_stage, the run tool relay_script, relay_image, relay_extract, relay_finish, relay_release, relay_console_resolve, relay_console_open, relay_console_cancel and relay_status. relay_script runs a shell, JavaScript, TypeScript or Python script, given inline or as a host file; a command is a shell script, and the script drives whatever the image lists, such as cua-driver, Playwright or Chrome DevTools, through their own libraries or command lines. Staging needs only Node.js in the guest, and a run takes before and after snapshots only when the image lists capture software (cua-driver). Evidence is automatic, and a run\'s after-image is returned as pending and downloaded in the background, so call relay_image with the imageId when you need to see it. Acquire one guest for each machine your work needs; several guests may run at once, up to the session\'s limit that relay_status reports. relay_acquire answers each guest\'s name, `guest`, and every call that acts on a guest names it with `guest`. Calls on different guests run at the same time; calls on one guest keep their order. Work each guest in order: relay_probe, then relay_acquire, then relay_stage, then relay_script, then relay_image or relay_extract as needed, then relay_finish or relay_release; finishing or releasing one guest leaves the others running. Declared extractions land in per-extraction timestamped directories (`extractions/<YYYYMMDDTHHMMSSZ>-<seq>/<relative-path>`) preserving original filenames, relay_extract and relay_finish return each output\'s `destination`, `packagePath` and `extractedAt`, and relay_finish reuses unchanged previously extracted outputs without duplicating them. Always call relay_finish or relay_release explicitly for every guest before you return an answer; ending the session never finishes a guest: it pauses lease renewal and keeps the VMs or, where the relay is set up to, releases them, and the backend\'s own expiry is the last-resort safeguard. A refused, uncertain or nonzero operation keeps the VM so you can diagnose and submit a corrected operation; never replay input whose effect is uncertain. A tool result, an attached image or a verified evidence package, is evidence for a human reviewer, never the review itself. A durable machine is a real Mac on the home network, leased whole for one session: it is not isolated from the home network, a CI job on it holds its lease like any other client and never shares its desktop with yours, and its runs take snapshots only while its cua-driver daemon holds Screen Recording. The relay never targets its own host\'s display and offers no video or spawn API. Every tool\'s text result is capped at 50 KiB / 2000 lines; a larger result is retained whole in a local file the result names.';
 
 /** relay_release's diagnostic when this session owns no lease. */
 export const NO_OWNED_LEASE = 'This session owns no lease: it holds no guest, so nothing was released. Each server process has its own session identity (a new random one unless MCP_RELAY_SESSION sets it); a lease acquired under another identity is not visible here. Restart the server with that MCP_RELAY_SESSION to reconcile and release it, or let the backend TTL expire it.';
@@ -1624,25 +1624,116 @@ class Guest {
       extractions,
     });
   }
-  private async pullDeclaredIntoBatch(declaration: Extraction, batch: { batchId: string; extractedAt: string }): Promise<ExtractionResult> {
+  private sameFacts(a: readonly FileFact[], b: readonly FileFact[]): boolean {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      const x = a[i]!, y = b[i]!;
+      if (x.path !== y.path || x.sha256 !== y.sha256 || x.bytes !== y.bytes) return false;
+    }
+    return true;
+  }
+  private async priorExtractions(hostRoot: string): Promise<{ latestByName: Map<string, ExtractionResult>; candidatesByKey: Map<string, string[]> }> {
+    const receiptsDir = join(hostRoot, 'host', 'extractions');
+    const latestByName = new Map<string, ExtractionResult>();
+    const candidatesByKey = new Map<string, string[]>();
+    let names: string[];
+    try { names = (await readdir(receiptsDir)).filter(name => name.endsWith('.json')); }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { latestByName, candidatesByKey };
+      throw error;
+    }
+    const parsed: Array<{ filename: string; extractedAt: string; seq: number; extractions: unknown[] }> = [];
+    for (const filename of names) {
+      try {
+        const raw = JSON.parse(await readFile(join(receiptsDir, filename), 'utf8')) as { extractedAt?: unknown; extractions?: unknown };
+        if (!raw || typeof raw !== 'object' || !Array.isArray(raw.extractions)) continue;
+        const extractedAt = typeof raw.extractedAt === 'string' ? raw.extractedAt : '';
+        const seqMatch = /-(\d+)(?:-[^.]+)?\.json$/.exec(filename);
+        parsed.push({ filename, extractedAt, seq: seqMatch ? Number(seqMatch[1]) : 0, extractions: raw.extractions });
+      } catch { /* ignore unreadable or partial receipt */ }
+    }
+    parsed.sort((a, b) => a.extractedAt.localeCompare(b.extractedAt) || a.seq - b.seq || a.filename.localeCompare(b.filename));
+    for (const receipt of parsed) {
+      for (const rawItem of receipt.extractions) {
+        if (!rawItem || typeof rawItem !== 'object') continue;
+        const item = rawItem as Partial<ExtractionResult>;
+        if (typeof item.name !== 'string' || typeof item.path !== 'string' || typeof item.packagePath !== 'string' || !item.packagePath.startsWith('extractions/') || !Array.isArray(item.facts)) continue;
+        const facts = item.facts.filter((f): f is FileFact =>
+          !!f && typeof f === 'object' && typeof f.path === 'string' && typeof f.sha256 === 'string' && typeof f.bytes === 'number'
+        );
+        if (facts.length !== item.facts.length) continue;
+        latestByName.set(item.name, {
+          name: item.name,
+          path: item.path,
+          packagePath: item.packagePath,
+          destination: typeof item.destination === 'string' ? item.destination : '',
+          extractedAt: typeof item.extractedAt === 'string' ? item.extractedAt : receipt.extractedAt,
+          facts,
+        });
+        try {
+          const dest = within(hostRoot, item.packagePath);
+          for (const fact of facts) {
+            const candidate = fact.path === '' ? dest : within(dest, fact.path);
+            const key = `${fact.sha256}:${fact.bytes}`;
+            const list = candidatesByKey.get(key) ?? [];
+            if (!list.includes(candidate)) { list.push(candidate); candidatesByKey.set(key, list); }
+          }
+        } catch { /* ignore invalid paths in prior receipt */ }
+      }
+    }
+    return { latestByName, candidatesByKey };
+  }
+  private async canReuseExtraction(remote: string, approvedRoot: string, declaration: Extraction, prior: ExtractionResult | undefined): Promise<boolean> {
+    if (!prior || prior.path !== declaration.path || typeof prior.packagePath !== 'string' || !Array.isArray(prior.facts)) return false;
+    const e = this.current();
+    const guestFacts = await this.transfer().scan(remote, approvedRoot);
+    if (!this.sameFacts(guestFacts, prior.facts)) return false;
+    try {
+      const localPath = within(e.hostRoot, prior.packagePath);
+      await assertHostPath(e.hostRoot, localPath);
+      const localFacts = await inventory(localPath);
+      if (!this.sameFacts(localFacts, guestFacts)) return false;
+    } catch {
+      return false;
+    }
+    await this.log('extraction-reused', undefined, {
+      name: declaration.name,
+      path: declaration.path,
+      packagePath: prior.packagePath,
+      files: guestFacts.length,
+      bytes: guestFacts.reduce((sum, f) => sum + f.bytes, 0),
+    });
+    return true;
+  }
+  private localExtractionReuse(candidatesByKey: Map<string, string[]> | undefined): LocalSource | undefined {
+    if (!candidatesByKey?.size) return undefined;
+    const root = this.current().hostRoot;
+    return { root, candidates: file => candidatesByKey.get(`${file.sha256}:${file.bytes}`) ?? [] };
+  }
+  private async pullDeclaredIntoBatch(declaration: Extraction, batch: { batchId: string; extractedAt: string }, candidatesByKey?: Map<string, string[]>): Promise<ExtractionResult> {
     const e = this.current();
     const packagePath = ['extractions', batch.batchId, ...declaration.path.split('/')].join('/');
     const destination = within(join(e.hostRoot, 'extractions', batch.batchId), declaration.path);
+    const reuse = this.localExtractionReuse(candidatesByKey);
     try {
-      const facts = await this.transfer().pullVerified(within(join(e.guestRoot, 'workspace'), declaration.path), destination, join(e.guestRoot, 'workspace'), e.hostRoot);
+      const facts = await this.transfer().pullVerified(within(join(e.guestRoot, 'workspace'), declaration.path), destination, join(e.guestRoot, 'workspace'), e.hostRoot, reuse ? { reuse } : undefined);
+      if (reuse?.reused) await this.log('extraction-files-reused', undefined, { name: declaration.name, files: reuse.reused });
       return { ...declaration, packagePath, destination, extractedAt: batch.extractedAt, facts };
     } catch (error) {
       await rm(destination, { recursive: true, force: true }).catch(() => {});
       throw error;
     }
   }
-  private async extractFullWorkspace() {
+  private async extractFullWorkspace(prior?: { latestByName: Map<string, ExtractionResult>; candidatesByKey: Map<string, string[]> }) {
     const e = this.current();
+    if (prior && await this.canReuseExtraction(join(e.guestRoot, 'workspace'), e.guestRoot, { name: 'full-workspace', path: '.' }, prior.latestByName.get('full-workspace'))) return;
     const batch = await this.nextExtractionBatch('full-workspace');
     const packagePath = `extractions/${batch.batchId}`;
     const destination = join(e.hostRoot, 'extractions', batch.batchId);
+    const reuse = this.localExtractionReuse(prior?.candidatesByKey);
     try {
-      const facts = await this.transfer().pullVerified(join(e.guestRoot, 'workspace'), destination, e.guestRoot, e.hostRoot);
+      const facts = await this.transfer().pullVerified(join(e.guestRoot, 'workspace'), destination, e.guestRoot, e.hostRoot, reuse ? { reuse } : undefined);
+      if (reuse?.reused) await this.log('extraction-files-reused', undefined, { name: 'full-workspace', files: reuse.reused });
       await this.writeExtractionReceipt(batch, [{ name: 'full-workspace', path: '.', packagePath, destination, extractedAt: batch.extractedAt, facts }]);
     } catch (error) {
       await this.cleanupEmptyBatchDir(batch.batchId);
@@ -1698,20 +1789,27 @@ class Guest {
    */
   private async extractForFinish() {
     const e = this.current(), incomplete: Array<{ name: string; path: string; error: string }> = [];
+    const prior = await this.priorExtractions(e.hostRoot);
     if (e.extractions.length) {
-      let batch = await this.nextExtractionBatch();
+      let batch: { batchId: string; extractedAt: string } | undefined;
       let usedPaths: string[] = [];
       let batchResults: ExtractionResult[] = [];
       try {
         for (const extraction of e.extractions) {
           try {
-            if (this.pathsOverlap(usedPaths, extraction.path)) {
+            const remote = within(join(e.guestRoot, 'workspace'), extraction.path);
+            if (await this.canReuseExtraction(remote, join(e.guestRoot, 'workspace'), extraction, prior.latestByName.get(extraction.name))) {
+              continue;
+            }
+            if (!batch) {
+              batch = await this.nextExtractionBatch();
+            } else if (this.pathsOverlap(usedPaths, extraction.path)) {
               await this.writeExtractionReceipt(batch, batchResults);
               batch = await this.nextExtractionBatch();
               usedPaths = [];
               batchResults = [];
             }
-            const item = await this.pullDeclaredIntoBatch(extraction, batch);
+            const item = await this.pullDeclaredIntoBatch(extraction, batch, prior.candidatesByKey);
             usedPaths.push(extraction.path);
             batchResults.push(item);
           } catch (error) {
@@ -1722,15 +1820,15 @@ class Guest {
             await this.log('extraction-incomplete', undefined, { name: extraction.name, path: extraction.path, missing: true, error: String(error) });
           }
         }
-        if (batchResults.length) await this.writeExtractionReceipt(batch, batchResults);
-        else await this.cleanupEmptyBatchDir(batch.batchId);
+        if (batch && batchResults.length) await this.writeExtractionReceipt(batch, batchResults);
+        else if (batch) await this.cleanupEmptyBatchDir(batch.batchId);
       } catch (error) {
-        if (batchResults.length) await this.writeExtractionReceipt(batch, batchResults).catch(() => {});
-        else await this.cleanupEmptyBatchDir(batch.batchId);
+        if (batch && batchResults.length) await this.writeExtractionReceipt(batch, batchResults).catch(() => {});
+        else if (batch) await this.cleanupEmptyBatchDir(batch.batchId);
         throw error;
       }
     }
-    if (e.fullWorkspace) await this.extractFullWorkspace();
+    if (e.fullWorkspace) await this.extractFullWorkspace(prior);
     return incomplete;
   }
   private async extractAvailable() {

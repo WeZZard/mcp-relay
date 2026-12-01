@@ -468,7 +468,7 @@ export async function reviewData(rootDir: string): Promise<ReviewData> {
   const listed = [];
   for (const path of listedFiles.filter(p => files.includes(p))) listed.push({ path, bytes: (await lstat(join(root, path))).size });
   return { ...options, completeness: a.completeness, execution: a.execution, findings: a.findings, reasons: a.reasons, steps: a.steps,
-    details: Object.fromEntries(a.details), outputs: a.outputs, files: listed };
+    details: Object.fromEntries(a.details), outputs: a.outputs, ...(a.extractions.length ? { extractions: a.extractions } : {}), files: listed };
 }
 
 /** Assemble already-pulled evidence without rewriting a single guest original. */
@@ -488,7 +488,7 @@ export async function deliverPackage(rootDir: string, options: DeliverPackageOpt
     created.push(path);
   };
   try {
-    await save("OPENING.txt", "Read this package's steps and verdicts with the review data export of the relay's npm package, @wezzard/mcp-relay/review-data; pi-secretary's computer-use extension shows them beside the agent's session. The steps and verdicts are derived from the evidence when you review it. Snapshot completeness and execution are separate verdicts, and the review data says why each one is not complete or passed and what you can do. Originals are under state/, host metadata under host/, and declared extractions under extractions/. manifest.json checksums every artifact except itself.\n");
+    await save("OPENING.txt", "Read this package's steps and verdicts with the review data export of the relay's npm package, @wezzard/mcp-relay/review-data; pi-secretary's computer-use extension shows them beside the agent's session. The steps and verdicts are derived from the evidence when you review it. Snapshot completeness and execution are separate verdicts, and the review data says why each one is not complete or passed and what you can do. Originals are under state/, host metadata under host/, and declared extractions under extractions/<YYYYMMDDTHHMMSSZ>-<seq>/<relative-path> (latest per declaration recorded in host/extractions/*.json). manifest.json checksums every artifact except itself.\n");
     const snapshotPaths = new Set(a.snapshots.map(s => s.path)), all = await filesUnder(root);
     await save("manifest.json", json(await buildManifest({ ...options, rootDir: root, media: [], segments: [], attempts: [],
       snapshots: a.snapshots.map(s => ({ ...s, absolutePath: join(root, s.path), packagePath: s.path })),

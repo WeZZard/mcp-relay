@@ -24983,7 +24983,7 @@ async function deliverPackage(rootDir, options) {
     created.push(path);
   };
   try {
-    await save("OPENING.txt", "Read this package's steps and verdicts with the review data export of the relay's npm package, @wezzard/mcp-relay/review-data; pi-secretary's computer-use extension shows them beside the agent's session. The steps and verdicts are derived from the evidence when you review it. Snapshot completeness and execution are separate verdicts, and the review data says why each one is not complete or passed and what you can do. Originals are under state/, host metadata under host/, and declared extractions under extractions/. manifest.json checksums every artifact except itself.\n");
+    await save("OPENING.txt", "Read this package's steps and verdicts with the review data export of the relay's npm package, @wezzard/mcp-relay/review-data; pi-secretary's computer-use extension shows them beside the agent's session. The steps and verdicts are derived from the evidence when you review it. Snapshot completeness and execution are separate verdicts, and the review data says why each one is not complete or passed and what you can do. Originals are under state/, host metadata under host/, and declared extractions under extractions/<YYYYMMDDTHHMMSSZ>-<seq>/<relative-path> (latest per declaration recorded in host/extractions/*.json). manifest.json checksums every artifact except itself.\n");
     const snapshotPaths = new Set(a.snapshots.map((s) => s.path)), all = await filesUnder(root);
     await save("manifest.json", json(await buildManifest({
       ...options,
@@ -34614,7 +34614,7 @@ function originUnavailable(error2) {
   }
   return false;
 }
-var instructions = "This server offers fourteen tools for guests, machines that run the work you choose to run there: VMs from an image, or durable machines, real Macs named with `machine`: relay_search, relay_probe, relay_acquisition_capabilities, relay_acquire, relay_stage, the run tool relay_script, relay_image, relay_extract, relay_finish, relay_release, relay_console_resolve, relay_console_open, relay_console_cancel and relay_status. relay_script runs a shell, JavaScript, TypeScript or Python script, given inline or as a host file; a command is a shell script, and the script drives whatever the image lists, such as cua-driver, Playwright or Chrome DevTools, through their own libraries or command lines. Staging needs only Node.js in the guest, and a run takes before and after snapshots only when the image lists capture software (cua-driver). Evidence is automatic, and a run's after-image is returned as pending and downloaded in the background, so call relay_image with the imageId when you need to see it. Acquire one guest for each machine your work needs; several guests may run at once, up to the session's limit that relay_status reports. relay_acquire answers each guest's name, `guest`, and every call that acts on a guest names it with `guest`. Calls on different guests run at the same time; calls on one guest keep their order. Work each guest in order: relay_probe, then relay_acquire, then relay_stage, then relay_script, then relay_image or relay_extract as needed, then relay_finish or relay_release; finishing or releasing one guest leaves the others running. Always call relay_finish or relay_release explicitly for every guest before you return an answer; ending the session never finishes a guest: it pauses lease renewal and keeps the VMs or, where the relay is set up to, releases them, and the backend's own expiry is the last-resort safeguard. A refused, uncertain or nonzero operation keeps the VM so you can diagnose and submit a corrected operation; never replay input whose effect is uncertain. A tool result, an attached image or a verified evidence package, is evidence for a human reviewer, never the review itself. A durable machine is a real Mac on the home network, leased whole for one session: it is not isolated from the home network, a CI job on it holds its lease like any other client and never shares its desktop with yours, and its runs take snapshots only while its cua-driver daemon holds Screen Recording. The relay never targets its own host's display and offers no video or spawn API. Every tool's text result is capped at 50 KiB / 2000 lines; a larger result is retained whole in a local file the result names.";
+var instructions = "This server offers fourteen tools for guests, machines that run the work you choose to run there: VMs from an image, or durable machines, real Macs named with `machine`: relay_search, relay_probe, relay_acquisition_capabilities, relay_acquire, relay_stage, the run tool relay_script, relay_image, relay_extract, relay_finish, relay_release, relay_console_resolve, relay_console_open, relay_console_cancel and relay_status. relay_script runs a shell, JavaScript, TypeScript or Python script, given inline or as a host file; a command is a shell script, and the script drives whatever the image lists, such as cua-driver, Playwright or Chrome DevTools, through their own libraries or command lines. Staging needs only Node.js in the guest, and a run takes before and after snapshots only when the image lists capture software (cua-driver). Evidence is automatic, and a run's after-image is returned as pending and downloaded in the background, so call relay_image with the imageId when you need to see it. Acquire one guest for each machine your work needs; several guests may run at once, up to the session's limit that relay_status reports. relay_acquire answers each guest's name, `guest`, and every call that acts on a guest names it with `guest`. Calls on different guests run at the same time; calls on one guest keep their order. Work each guest in order: relay_probe, then relay_acquire, then relay_stage, then relay_script, then relay_image or relay_extract as needed, then relay_finish or relay_release; finishing or releasing one guest leaves the others running. Declared extractions land in per-extraction timestamped directories (`extractions/<YYYYMMDDTHHMMSSZ>-<seq>/<relative-path>`) preserving original filenames, relay_extract and relay_finish return each output's `destination`, `packagePath` and `extractedAt`, and relay_finish reuses unchanged previously extracted outputs without duplicating them. Always call relay_finish or relay_release explicitly for every guest before you return an answer; ending the session never finishes a guest: it pauses lease renewal and keeps the VMs or, where the relay is set up to, releases them, and the backend's own expiry is the last-resort safeguard. A refused, uncertain or nonzero operation keeps the VM so you can diagnose and submit a corrected operation; never replay input whose effect is uncertain. A tool result, an attached image or a verified evidence package, is evidence for a human reviewer, never the review itself. A durable machine is a real Mac on the home network, leased whole for one session: it is not isolated from the home network, a CI job on it holds its lease like any other client and never shares its desktop with yours, and its runs take snapshots only while its cua-driver daemon holds Screen Recording. The relay never targets its own host's display and offers no video or spawn API. Every tool's text result is capped at 50 KiB / 2000 lines; a larger result is retained whole in a local file the result names.";
 var NO_OWNED_LEASE = "This session owns no lease: it holds no guest, so nothing was released. Each server process has its own session identity (a new random one unless MCP_RELAY_SESSION sets it); a lease acquired under another identity is not visible here. Restart the server with that MCP_RELAY_SESSION to reconcile and release it, or let the backend TTL expire it.";
 function relayManagerFromProcess(settings2, env = process.env) {
   const outputRoot = settings2.outputRoot ?? evidenceRoot({ env });
@@ -36297,12 +36297,106 @@ VM state: ${JSON.stringify(this.status())}`, { cause: error2 });
       extractions
     });
   }
-  async pullDeclaredIntoBatch(declaration, batch) {
+  sameFacts(a, b) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      const x = a[i], y = b[i];
+      if (x.path !== y.path || x.sha256 !== y.sha256 || x.bytes !== y.bytes) return false;
+    }
+    return true;
+  }
+  async priorExtractions(hostRoot) {
+    const receiptsDir = join13(hostRoot, "host", "extractions");
+    const latestByName = /* @__PURE__ */ new Map();
+    const candidatesByKey = /* @__PURE__ */ new Map();
+    let names;
+    try {
+      names = (await readdir7(receiptsDir)).filter((name) => name.endsWith(".json"));
+    } catch (error2) {
+      if (error2.code === "ENOENT") return { latestByName, candidatesByKey };
+      throw error2;
+    }
+    const parsed2 = [];
+    for (const filename of names) {
+      try {
+        const raw = JSON.parse(await readFile9(join13(receiptsDir, filename), "utf8"));
+        if (!raw || typeof raw !== "object" || !Array.isArray(raw.extractions)) continue;
+        const extractedAt = typeof raw.extractedAt === "string" ? raw.extractedAt : "";
+        const seqMatch = /-(\d+)(?:-[^.]+)?\.json$/.exec(filename);
+        parsed2.push({ filename, extractedAt, seq: seqMatch ? Number(seqMatch[1]) : 0, extractions: raw.extractions });
+      } catch {
+      }
+    }
+    parsed2.sort((a, b) => a.extractedAt.localeCompare(b.extractedAt) || a.seq - b.seq || a.filename.localeCompare(b.filename));
+    for (const receipt of parsed2) {
+      for (const rawItem of receipt.extractions) {
+        if (!rawItem || typeof rawItem !== "object") continue;
+        const item = rawItem;
+        if (typeof item.name !== "string" || typeof item.path !== "string" || typeof item.packagePath !== "string" || !item.packagePath.startsWith("extractions/") || !Array.isArray(item.facts)) continue;
+        const facts = item.facts.filter(
+          (f) => !!f && typeof f === "object" && typeof f.path === "string" && typeof f.sha256 === "string" && typeof f.bytes === "number"
+        );
+        if (facts.length !== item.facts.length) continue;
+        latestByName.set(item.name, {
+          name: item.name,
+          path: item.path,
+          packagePath: item.packagePath,
+          destination: typeof item.destination === "string" ? item.destination : "",
+          extractedAt: typeof item.extractedAt === "string" ? item.extractedAt : receipt.extractedAt,
+          facts
+        });
+        try {
+          const dest = within(hostRoot, item.packagePath);
+          for (const fact of facts) {
+            const candidate = fact.path === "" ? dest : within(dest, fact.path);
+            const key2 = `${fact.sha256}:${fact.bytes}`;
+            const list = candidatesByKey.get(key2) ?? [];
+            if (!list.includes(candidate)) {
+              list.push(candidate);
+              candidatesByKey.set(key2, list);
+            }
+          }
+        } catch {
+        }
+      }
+    }
+    return { latestByName, candidatesByKey };
+  }
+  async canReuseExtraction(remote, approvedRoot, declaration, prior) {
+    if (!prior || prior.path !== declaration.path || typeof prior.packagePath !== "string" || !Array.isArray(prior.facts)) return false;
+    const e = this.current();
+    const guestFacts = await this.transfer().scan(remote, approvedRoot);
+    if (!this.sameFacts(guestFacts, prior.facts)) return false;
+    try {
+      const localPath = within(e.hostRoot, prior.packagePath);
+      await assertHostPath(e.hostRoot, localPath);
+      const localFacts = await inventory(localPath);
+      if (!this.sameFacts(localFacts, guestFacts)) return false;
+    } catch {
+      return false;
+    }
+    await this.log("extraction-reused", void 0, {
+      name: declaration.name,
+      path: declaration.path,
+      packagePath: prior.packagePath,
+      files: guestFacts.length,
+      bytes: guestFacts.reduce((sum, f) => sum + f.bytes, 0)
+    });
+    return true;
+  }
+  localExtractionReuse(candidatesByKey) {
+    if (!candidatesByKey?.size) return void 0;
+    const root = this.current().hostRoot;
+    return { root, candidates: (file) => candidatesByKey.get(`${file.sha256}:${file.bytes}`) ?? [] };
+  }
+  async pullDeclaredIntoBatch(declaration, batch, candidatesByKey) {
     const e = this.current();
     const packagePath = ["extractions", batch.batchId, ...declaration.path.split("/")].join("/");
     const destination = within(join13(e.hostRoot, "extractions", batch.batchId), declaration.path);
+    const reuse = this.localExtractionReuse(candidatesByKey);
     try {
-      const facts = await this.transfer().pullVerified(within(join13(e.guestRoot, "workspace"), declaration.path), destination, join13(e.guestRoot, "workspace"), e.hostRoot);
+      const facts = await this.transfer().pullVerified(within(join13(e.guestRoot, "workspace"), declaration.path), destination, join13(e.guestRoot, "workspace"), e.hostRoot, reuse ? { reuse } : void 0);
+      if (reuse?.reused) await this.log("extraction-files-reused", void 0, { name: declaration.name, files: reuse.reused });
       return { ...declaration, packagePath, destination, extractedAt: batch.extractedAt, facts };
     } catch (error2) {
       await rm5(destination, { recursive: true, force: true }).catch(() => {
@@ -36310,13 +36404,16 @@ VM state: ${JSON.stringify(this.status())}`, { cause: error2 });
       throw error2;
     }
   }
-  async extractFullWorkspace() {
+  async extractFullWorkspace(prior) {
     const e = this.current();
+    if (prior && await this.canReuseExtraction(join13(e.guestRoot, "workspace"), e.guestRoot, { name: "full-workspace", path: "." }, prior.latestByName.get("full-workspace"))) return;
     const batch = await this.nextExtractionBatch("full-workspace");
     const packagePath = `extractions/${batch.batchId}`;
     const destination = join13(e.hostRoot, "extractions", batch.batchId);
+    const reuse = this.localExtractionReuse(prior?.candidatesByKey);
     try {
-      const facts = await this.transfer().pullVerified(join13(e.guestRoot, "workspace"), destination, e.guestRoot, e.hostRoot);
+      const facts = await this.transfer().pullVerified(join13(e.guestRoot, "workspace"), destination, e.guestRoot, e.hostRoot, reuse ? { reuse } : void 0);
+      if (reuse?.reused) await this.log("extraction-files-reused", void 0, { name: "full-workspace", files: reuse.reused });
       await this.writeExtractionReceipt(batch, [{ name: "full-workspace", path: ".", packagePath, destination, extractedAt: batch.extractedAt, facts }]);
     } catch (error2) {
       await this.cleanupEmptyBatchDir(batch.batchId);
@@ -36374,20 +36471,27 @@ VM state: ${JSON.stringify(this.status())}`, { cause: error2 });
    */
   async extractForFinish() {
     const e = this.current(), incomplete = [];
+    const prior = await this.priorExtractions(e.hostRoot);
     if (e.extractions.length) {
-      let batch = await this.nextExtractionBatch();
+      let batch;
       let usedPaths = [];
       let batchResults = [];
       try {
         for (const extraction of e.extractions) {
           try {
-            if (this.pathsOverlap(usedPaths, extraction.path)) {
+            const remote = within(join13(e.guestRoot, "workspace"), extraction.path);
+            if (await this.canReuseExtraction(remote, join13(e.guestRoot, "workspace"), extraction, prior.latestByName.get(extraction.name))) {
+              continue;
+            }
+            if (!batch) {
+              batch = await this.nextExtractionBatch();
+            } else if (this.pathsOverlap(usedPaths, extraction.path)) {
               await this.writeExtractionReceipt(batch, batchResults);
               batch = await this.nextExtractionBatch();
               usedPaths = [];
               batchResults = [];
             }
-            const item = await this.pullDeclaredIntoBatch(extraction, batch);
+            const item = await this.pullDeclaredIntoBatch(extraction, batch, prior.candidatesByKey);
             usedPaths.push(extraction.path);
             batchResults.push(item);
           } catch (error2) {
@@ -36398,16 +36502,16 @@ VM state: ${JSON.stringify(this.status())}`, { cause: error2 });
             await this.log("extraction-incomplete", void 0, { name: extraction.name, path: extraction.path, missing: true, error: String(error2) });
           }
         }
-        if (batchResults.length) await this.writeExtractionReceipt(batch, batchResults);
-        else await this.cleanupEmptyBatchDir(batch.batchId);
+        if (batch && batchResults.length) await this.writeExtractionReceipt(batch, batchResults);
+        else if (batch) await this.cleanupEmptyBatchDir(batch.batchId);
       } catch (error2) {
-        if (batchResults.length) await this.writeExtractionReceipt(batch, batchResults).catch(() => {
+        if (batch && batchResults.length) await this.writeExtractionReceipt(batch, batchResults).catch(() => {
         });
-        else await this.cleanupEmptyBatchDir(batch.batchId);
+        else if (batch) await this.cleanupEmptyBatchDir(batch.batchId);
         throw error2;
       }
     }
-    if (e.fullWorkspace) await this.extractFullWorkspace();
+    if (e.fullWorkspace) await this.extractFullWorkspace(prior);
     return incomplete;
   }
   async extractAvailable() {
@@ -36862,7 +36966,7 @@ var relayTools = [
     action: "finish",
     title: "Finish and deliver evidence",
     annotations: acts(false, true),
-    description: "Complete one guest's work: extract every declared output into a timestamped batch directory (`extractions/<YYYYMMDDTHHMMSSZ>-<seq>/<relative-path>`), deliver and verify a portable evidence package, then destroy the guest's VM and unregister it; the session's other guests keep running. The result returns `manifestPath` and `extractions` (each declared output's latest `name`, `path`, `packagePath`, `destination`, and `extractedAt`), and reports delivery, snapshot completeness, execution outcome and human review as separate facts; a verified package is not a passing test, and a delivered package is not itself human approval. Call this, or relay_release, explicitly for every guest before you return, since ending the session does not do it for you. A declared output that was never produced is listed in `incompleteExtractions` and does not stop the delivery; any other failed extraction or delivery keeps the VM for a corrected attempt."
+    description: "Complete one guest's work: extract every declared output into a timestamped batch directory (`extractions/<YYYYMMDDTHHMMSSZ>-<seq>/<relative-path>`), reusing previously extracted outputs that are unchanged on the guest and intact on the host without duplicating them, deliver and verify a portable evidence package, then destroy the guest's VM and unregister it; the session's other guests keep running. The result returns `manifestPath` and `extractions` (each declared output's latest `name`, `path`, `packagePath`, `destination`, and `extractedAt`), and reports delivery, snapshot completeness, execution outcome and human review as separate facts; a verified package is not a passing test, and a delivered package is not itself human approval. Call this, or relay_release, explicitly for every guest before you return, since ending the session does not do it for you. A declared output that was never produced is listed in `incompleteExtractions` and does not stop the delivery; any other failed extraction or delivery keeps the VM for a corrected attempt."
   },
   {
     name: "relay_release",

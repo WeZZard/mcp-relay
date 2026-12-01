@@ -503,4 +503,8 @@ test("delivered extractions resolve latest batch per declaration and remain port
   assert.equal(verifiedCopy.extractions?.[0].destination, join(copiedRoot, "extractions/20261130T190601Z-02/out/bundle.tar.gz"));
   assert.equal(await readFile(verifiedCopy.extractions![0].destination, "utf8"), "bundle-v2");
   assert.equal(await readFile(verifiedCopy.extractions![1].destination, "utf8"), "man-v1");
+  const origReview = await reviewData(f.root);
+  const copyReview = await reviewData(copiedRoot);
+  assert.deepEqual(origReview.extractions, delivered.extractions);
+  assert.deepEqual(copyReview.extractions, verifiedCopy.extractions);
 });

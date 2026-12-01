@@ -1,3 +1,5 @@
+import { type DeliveredExtraction } from "./package.js";
+export type { DeliveredExtraction };
 export interface CommandOutput {
     exit?: number | null;
     signal?: string | null;
@@ -58,6 +60,8 @@ export interface ReviewData {
         path: string;
         bytes: number;
     }[];
+    /** Latest delivered extraction per declaration name, when extraction receipts exist. */
+    extractions?: DeliveredExtraction[];
     /** The package's own files, by package path: its seal, its opening note, and an earlier relay's derived files. */
     files: {
         path: string;
