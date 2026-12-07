@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
- * Set the release version in package.json, .claude-plugin/plugin.json and
- * the pinned pi-mcp.json arg, refresh the lockfile, rebuild dist/, then
+ * Set the release version in package.json (the sole version source under
+ * DC-100), refresh the lockfile, rebuild dist/ and all multi-host plugin
+ * bundles (Antigravity, Claude Code, Codex, and Pi), verify zero drift, then
  * commit and tag the release. Never pushes: `git push --follow-tags` is a
  * separate, explicit step (see the README's Releasing section).
  *
@@ -38,21 +39,21 @@ const pkg = JSON.parse(readFileSync(packageJsonPath, 'utf8'));
 pkg.version = version;
 writeFileSync(packageJsonPath, JSON.stringify(pkg, null, 2) + '\n');
 
-const pluginJsonPath = join(ROOT, '.claude-plugin/plugin.json');
-const plugin = JSON.parse(readFileSync(pluginJsonPath, 'utf8'));
-plugin.version = version;
-writeFileSync(pluginJsonPath, JSON.stringify(plugin, null, 2) + '\n');
-
-const piMcpPath = join(ROOT, 'pi-mcp.json');
-const piMcpBefore = readFileSync(piMcpPath, 'utf8');
-const piMcpAfter = piMcpBefore.replace(/@wezzard\/mcp-relay@[^"]+/, `@wezzard/mcp-relay@${version}`);
-if (piMcpAfter === piMcpBefore) fail('pi-mcp.json did not contain a @wezzard/mcp-relay@<version> pin to update');
-writeFileSync(piMcpPath, piMcpAfter);
-
 run('npm', ['install', '--package-lock-only']);
 run('npm', ['run', 'build']);
+run(process.execPath, ['scripts/build-plugins.mjs', '--check']);
 
-run('git', ['add', 'package.json', 'package-lock.json', '.claude-plugin/plugin.json', 'pi-mcp.json', 'dist']);
+run('git', [
+  'add',
+  'package.json',
+  'package-lock.json',
+  '.claude-plugin',
+  '.agents',
+  'plugins',
+  'pi-mcp.json',
+  'pi-prompts',
+  'dist',
+]);
 run('git', ['commit', '-m', `Release v${version}`]);
 run('git', ['tag', '-a', `v${version}`, '-m', `v${version}`]);
 

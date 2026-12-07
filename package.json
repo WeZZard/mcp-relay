@@ -2,7 +2,7 @@
   "name": "@wezzard/mcp-relay",
   "version": "0.24.0",
   "type": "module",
-  "description": "MCP server and Claude Code plugin. Runs an agent's code on fresh, isolated VMs, several at once, each run recorded with evidence",
+  "description": "MCP server and multi-host plugin for Antigravity, Claude Code, Codex, and pi. Runs an agent's code on fresh, isolated VMs or durable Macs, several at once, each run recorded with evidence",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -28,11 +28,9 @@
     "dist/",
     "README.md",
     "LICENSE",
-    ".mcp.json",
     "pi-mcp.json",
     ".claude-plugin/",
-    "agents/",
-    "commands/",
+    "plugins/claude-code/",
     "pi-prompts/"
   ],
   "bin": {
@@ -53,6 +51,11 @@
   },
   "scripts": {
     "build": "node scripts/build.mjs",
+    "build:plugins": "node scripts/build-plugins.mjs",
+    "check:plugins": "node scripts/build-plugins.mjs --check",
+    "watch": "node scripts/dev.mjs",
+    "link:dev": "node scripts/link-dev.mjs link",
+    "unlink:dev": "node scripts/link-dev.mjs unlink",
     "setup:dev": "node scripts/setup-dev.mjs",
     "typecheck": "tsc --noEmit",
     "test": "node scripts/test.mjs --test-concurrency=1 tests/*.test.ts scripts/selected-image-x11.test.ts",

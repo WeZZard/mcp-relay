@@ -1,22 +1,29 @@
 import assert from 'node:assert/strict';
-import { readdir, readFile } from 'node:fs/promises';
+import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 import { allToolDefinitions } from '../src/server.js';
 // @ts-expect-error: a plain .mjs module shared with the build, without type declarations.
-import { COMMAND_DIRS, COMMANDS, hostCommandFiles } from '../scripts/host-commands.mjs';
+import { COMMANDS, checkPlugins, renderPluginFiles } from '../scripts/build-plugins.mjs';
 
-test('the committed host command files are exactly what the build generates', async () => {
-  const expected: Record<string, string> = hostCommandFiles();
-  for (const [path, content] of Object.entries(expected)) assert.equal(await readFile(path, 'utf8'), content, `${path} is stale: run npm run build`);
-  const present = (await Promise.all(Object.values(COMMAND_DIRS).map(async dir => (await readdir(dir as string)).map(name => `${dir}/${name}`)))).flat();
-  assert.deepEqual(present.sort(), Object.keys(expected).sort(), 'no extra files in the generated directories');
+test('the committed multi-host plugin files match scripts/build-plugins.mjs with zero drift', () => {
+  const result: { ok: boolean; diffs: string[] } = checkPlugins();
+  assert.deepEqual(result.diffs, [], `generated plugin files are stale: ${result.diffs.join(', ')}`);
+  assert.equal(result.ok, true);
 });
 
-test('each host names the commands the same way: /mcp-relay-<name> in pi, /mcp-relay:<name> in Claude Code', () => {
-  assert.deepEqual(Object.keys(hostCommandFiles()).sort(), [
-    'commands/status.md',
+test('the status command renders to every supported host format', async () => {
+  const rendered: Map<string, { content: Buffer }> = renderPluginFiles();
+  const expectedPaths = [
+    'plugins/antigravity/skills/relay-status/SKILL.md',
+    'plugins/claude-code/commands/status.md',
+    'plugins/codex/skills/relay-status/SKILL.md',
+    'plugins/codex/skills/relay-status/agents/openai.yaml',
     'pi-prompts/mcp-relay-status.md',
-  ]);
+  ];
+  for (const relPath of expectedPaths) {
+    assert.ok(rendered.has(relPath), `missing rendered output ${relPath}`);
+    assert.equal(await readFile(relPath, 'utf8'), rendered.get(relPath)!.content.toString('utf8'), `${relPath} is stale`);
+  }
 });
 
 test('every command asks for a tool the server offers', () => {

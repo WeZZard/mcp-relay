@@ -80,19 +80,27 @@ jobs:
       - name: Confirm generated files are up to date
         run: |
           set -e
-          if ! git diff --exit-code -- dist commands pi-prompts || [ -n "$(git status --porcelain -- dist commands pi-prompts)" ]; then
-            echo "dist/, commands/ or pi-prompts/ is stale: the build above produced changes that were not committed" >&2
+          node scripts/build-plugins.mjs --check
+          if ! git diff --exit-code -- dist plugins .claude-plugin .agents pi-mcp.json pi-prompts || [ -n "$(git status --porcelain -- dist plugins .claude-plugin .agents pi-mcp.json pi-prompts)" ]; then
+            echo "dist/, plugins/, marketplace manifests, pi-mcp.json or pi-prompts/ is stale: the build above produced changes that were not committed" >&2
             exit 1
           fi
 
       # Pack once. The same tarball is checked, published and attached to the
-      # GitHub release, so what was checked is exactly what ships.
+      # GitHub release, alongside a standalone self-contained Antigravity plugin archive.
       - name: Pack
         run: |
           set -e
           mkdir -p .release
           npm pack --pack-destination .release
-          ls .release/*.tgz
+          stage="$(mktemp -d)"
+          mkdir -p "$stage/mcp-relay"
+          cp -R plugins/antigravity/. "$stage/mcp-relay/"
+          cp -R dist "$stage/mcp-relay/dist"
+          cp README.md LICENSE "$stage/mcp-relay/"
+          (cd "$stage" && zip -qr "$GITHUB_WORKSPACE/.release/mcp-relay-antigravity-${GITHUB_REF_NAME}.zip" mcp-relay)
+          rm -rf "$stage"
+          ls -la .release/
 
       - name: Check the packed package
         run: node scripts/verify-package.mjs .release/*.tgz --version "${GITHUB_REF_NAME#v}"
@@ -116,5 +124,5 @@ jobs:
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             echo "skip: release $GITHUB_REF_NAME already exists"
           else
-            gh release create "$GITHUB_REF_NAME" --generate-notes --verify-tag .release/*.tgz
+            gh release create "$GITHUB_REF_NAME" --generate-notes --verify-tag .release/*.tgz .release/*.zip
           fi

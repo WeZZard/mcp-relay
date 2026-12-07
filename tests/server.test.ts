@@ -60,7 +60,10 @@ test('no text tells the agent to relay only interruptive work (DC-14)', async ()
   const rule = /interrupt|non-disruptive|headless work|stays with local tools|unknown is not idle/i;
   assert.doesNotMatch(instructions, rule);
   assert.doesNotMatch(relayTools.find(tool => tool.name === 'relay_probe')!.description, rule);
-  assert.doesNotMatch(await readFile('agents/relay-operator.md', 'utf8'), rule);
+  assert.doesNotMatch(await readFile('core/agents/relay-operator.md', 'utf8'), rule);
+  assert.doesNotMatch(await readFile('plugins/antigravity/agents/relay-operator.md', 'utf8'), rule);
+  assert.doesNotMatch(await readFile('plugins/claude-code/agents/relay-operator.md', 'utf8'), rule);
+  assert.doesNotMatch(await readFile('plugins/codex/codex-agents/relay-operator.toml', 'utf8'), rule);
   assert.doesNotMatch((await readFile('README.md', 'utf8')).split('## How it is built')[0]!, rule);
 });
 
@@ -241,19 +244,28 @@ test('the server dispatches calls on different guests at the same time (DC-20)',
 });
 
 test('the plugin files name the server the tests spoke to and ship the built bundles', async () => {
-  const mcp = JSON.parse(await readFile('.mcp.json', 'utf8'));
-  assert.deepEqual(Object.keys(mcp.mcpServers), ['relay']);
-  assert.deepEqual(mcp.mcpServers['relay'].args, ['${CLAUDE_PLUGIN_ROOT}/dist/server.mjs']);
-  const plugin = JSON.parse(await readFile('.claude-plugin/plugin.json', 'utf8'));
-  assert.equal(plugin.name, 'mcp-relay');
-  assert.equal(plugin.repository, 'https://github.com/WeZZard/mcp-relay');
-  assert.equal(mcp.mcpServers['relay'].env, undefined);
-  assert.equal(PLUGIN_TOOL_PREFIX, `mcp__plugin_${plugin.name}_relay__`);
-  const agent = await readFile('agents/relay-operator.md', 'utf8');
-  for (const tool of relayTools) assert.match(agent, new RegExp(`${PLUGIN_TOOL_PREFIX}${tool.name}(?![A-Za-z0-9_])`), tool.name);
-  assert.match(agent, new RegExp(`${PLUGIN_TOOL_PREFIX}${STATUS_TOOL}(?![A-Za-z0-9_])`));
-  assert.match(agent, /`?extractions`?/);
-  assert.match(agent, /`?destination`?/);
+  const claudeMcp = JSON.parse(await readFile('plugins/claude-code/.mcp.json', 'utf8'));
+  assert.deepEqual(Object.keys(claudeMcp.mcpServers), ['relay']);
+  assert.deepEqual(claudeMcp.mcpServers['relay'].args, ['${CLAUDE_PLUGIN_ROOT}/scripts/launch-mcp.mjs']);
+  const claudePlugin = JSON.parse(await readFile('plugins/claude-code/.claude-plugin/plugin.json', 'utf8'));
+  assert.equal(claudePlugin.name, 'mcp-relay');
+  assert.equal(claudePlugin.repository, 'https://github.com/WeZZard/mcp-relay');
+  assert.equal(claudeMcp.mcpServers['relay'].env, undefined);
+  assert.equal(PLUGIN_TOOL_PREFIX, `mcp__plugin_${claudePlugin.name}_relay__`);
+  const claudeAgent = await readFile('plugins/claude-code/agents/relay-operator.md', 'utf8');
+  for (const tool of relayTools) assert.match(claudeAgent, new RegExp(`${PLUGIN_TOOL_PREFIX}${tool.name}(?![A-Za-z0-9_])`), tool.name);
+  assert.match(claudeAgent, new RegExp(`${PLUGIN_TOOL_PREFIX}${STATUS_TOOL}(?![A-Za-z0-9_])`));
+  assert.match(claudeAgent, /`?extractions`?/);
+  assert.match(claudeAgent, /`?destination`?/);
+
+  const agyMcp = JSON.parse(await readFile('plugins/antigravity/mcp_config.json', 'utf8'));
+  assert.deepEqual(Object.keys(agyMcp.mcpServers), ['relay']);
+  assert.deepEqual(agyMcp.mcpServers['relay'].args, ['${PLUGIN_ROOT}/scripts/launch-mcp.mjs']);
+  assert.equal(agyMcp.mcpServers['relay'].env, undefined);
+  const agyAgent = await readFile('plugins/antigravity/agents/relay-operator.md', 'utf8');
+  for (const tool of relayTools) assert.match(agyAgent, new RegExp(`mcp-relay_relay:${tool.name}(?![A-Za-z0-9_])`), tool.name);
+  assert.match(agyAgent, new RegExp(`mcp-relay_relay:${STATUS_TOOL}(?![A-Za-z0-9_])`));
+
   for (const name of ['server.mjs', 'receiver.mjs', 'doctor.mjs', 'integrity.json', 'build-info.json', 'NOTICE.txt']) assert.ok((await stat(join('dist', name))).isFile(), name);
   const bundle = await readFile('dist/server.mjs', 'utf8');
   assert.doesNotMatch(bundle, /@earendil-works/);

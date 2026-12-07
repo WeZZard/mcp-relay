@@ -1,15 +1,11 @@
 import { build } from 'esbuild';
-import { readFile, writeFile, chmod, rm, mkdir, mkdtemp } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { readFile, writeFile, chmod, rm, mkdtemp } from 'node:fs/promises';
+import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
-import { COMMAND_DIRS, hostCommandFiles } from './host-commands.mjs';
+import { buildPlugins } from './build-plugins.mjs';
 import { createHash } from 'node:crypto';
 import { replaceOnSuccess } from './replace-on-success.mjs';
-// The host command files are generated whole: clear their directories so a
-// renamed or removed command leaves nothing stale behind.
-for (const dir of Object.values(COMMAND_DIRS)) await rm(dir, { recursive: true, force: true });
-for (const [path, content] of Object.entries(hostCommandFiles())) { await mkdir(dirname(path), { recursive: true }); await writeFile(path, content); }
 const pkg = JSON.parse(await readFile('package.json', 'utf8'));
 const common = { bundle: true, platform: 'node', target: 'node22', format: 'esm', metafile: true, define: { __MCP_RELAY_VERSION__: JSON.stringify(pkg.version) } };
 // Bundled CommonJS dependencies need a real require; esbuild's ESM output gets one from this banner.
@@ -50,3 +46,4 @@ await replaceOnSuccess('dist', async out => {
   for (const name of ['server.mjs', 'receiver.mjs', 'doctor.mjs', 'review-data.mjs']) integrity[name] = createHash('sha256').update(await readFile(`${out}/${name}`)).digest('hex');
   await writeFile(`${out}/integrity.json`, JSON.stringify(integrity, null, 2) + '\n');
 });
+buildPlugins();

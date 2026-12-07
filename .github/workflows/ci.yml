@@ -71,8 +71,9 @@ jobs:
       - name: Confirm generated files are committed
         run: |
           set -e
-          if ! git diff --exit-code -- dist commands pi-prompts || [ -n "$(git status --porcelain -- dist commands pi-prompts)" ]; then
-            echo "dist/, commands/ or pi-prompts/ is stale: run npm run build and commit the result" >&2
+          node scripts/build-plugins.mjs --check
+          if ! git diff --exit-code -- dist plugins .claude-plugin .agents pi-mcp.json pi-prompts || [ -n "$(git status --porcelain -- dist plugins .claude-plugin .agents pi-mcp.json pi-prompts)" ]; then
+            echo "dist/, plugins/, marketplace manifests, pi-mcp.json or pi-prompts/ is stale: run npm run build and commit the result" >&2
             exit 1
           fi
 

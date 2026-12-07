@@ -1,0 +1,44 @@
+{
+  "name": "mcp-relay",
+  "version": "0.24.0",
+  "description": "Runs an agent's code on fresh, isolated VMs or durable Macs, several at once, each run recorded with evidence",
+  "author": {
+    "name": "WeZZard",
+    "url": "https://github.com/WeZZard"
+  },
+  "homepage": "https://github.com/WeZZard/mcp-relay#readme",
+  "repository": "https://github.com/WeZZard/mcp-relay",
+  "license": "MIT",
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "vm",
+    "computer-use",
+    "browser-use",
+    "evidence",
+    "macos",
+    "linux"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "MCP Relay",
+    "shortDescription": "Run agent scripts on isolated VMs and durable Macs with snapshot evidence",
+    "longDescription": "Runs an agent's code on fresh, isolated VMs or durable Macs, several at once, each run recorded with evidence",
+    "developerName": "WeZZard",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Interactive",
+      "Read",
+      "Write"
+    ],
+    "websiteURL": "https://github.com/WeZZard/mcp-relay#readme",
+    "defaultPrompt": [
+      "Probe available VM images and durable Macs across the relay fleet",
+      "Acquire an isolated VM or Xcode-capable Mac and run a recorded check",
+      "Check active relay guests and their VM lease status"
+    ],
+    "brandColor": "#14181F",
+    "composerIcon": "./assets/logo.svg",
+    "logo": "./assets/icon.png"
+  }
+}

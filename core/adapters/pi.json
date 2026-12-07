@@ -1,0 +1,12 @@
+{
+  "host": "pi",
+  "mcpConfigPath": "pi-mcp.json",
+  "promptsDir": "pi-prompts",
+  "promptPrefix": "mcp-relay-",
+  "mcpOptions": {
+    "lifecycle": "lazy-keep-alive",
+    "requestTimeoutMs": 3900000,
+    "directTools": true,
+    "toolPrefix": "none"
+  }
+}

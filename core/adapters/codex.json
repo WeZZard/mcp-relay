@@ -1,0 +1,13 @@
+{
+  "host": "codex",
+  "outputDir": "plugins/codex",
+  "manifestPath": ".codex-plugin/plugin.json",
+  "mcpConfigPath": ".mcp.json",
+  "marketplacePath": ".agents/plugins/marketplace.json",
+  "agent": {
+    "path": "codex-agents/relay-operator.toml",
+    "modelReasoningEffort": "medium",
+    "sandboxMode": "workspace-write"
+  },
+  "commandMode": "codex-skill"
+}

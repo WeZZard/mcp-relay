@@ -44,7 +44,7 @@ test('a build that succeeds replaces the folder whole, and builds one that was a
 
 test('scripts/build.mjs with a dependency missing fails and keeps dist/', { timeout: 120_000 }, t => {
   const dir = scratch(t);
-  for (const name of ['package.json', 'tsconfig.json', 'scripts', 'src', 'commands', 'agents', 'pi-prompts']) {
+  for (const name of ['package.json', 'tsconfig.json', 'core', 'scripts', 'src']) {
     if (existsSync(join(root, name))) cpSync(join(root, name), join(dir, name), { recursive: true });
   }
   // node_modules without the relay driver, as on the day a dependency was missing.

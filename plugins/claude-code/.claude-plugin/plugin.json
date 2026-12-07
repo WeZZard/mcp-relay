@@ -1,0 +1,22 @@
+{
+  "name": "mcp-relay",
+  "version": "0.24.0",
+  "description": "Runs an agent's code on fresh, isolated VMs or durable Macs, several at once, each run recorded with evidence",
+  "author": {
+    "name": "WeZZard",
+    "url": "https://github.com/WeZZard"
+  },
+  "homepage": "https://github.com/WeZZard/mcp-relay#readme",
+  "repository": "https://github.com/WeZZard/mcp-relay",
+  "license": "MIT",
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "vm",
+    "computer-use",
+    "browser-use",
+    "evidence",
+    "macos",
+    "linux"
+  ]
+}

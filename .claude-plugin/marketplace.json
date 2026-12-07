@@ -7,7 +7,7 @@
   "plugins": [
     {
       "name": "mcp-relay",
-      "source": "./",
+      "source": "./plugins/claude-code",
       "description": "The mcp-relay MCP server: runs an agent's code on fresh, isolated VMs, several at once, each run recorded with evidence"
     }
   ]

@@ -1,0 +1,17 @@
+{
+  "host": "claude-code",
+  "outputDir": "plugins/claude-code",
+  "manifestPath": ".claude-plugin/plugin.json",
+  "mcpConfigPath": ".mcp.json",
+  "pluginRootVar": "${CLAUDE_PLUGIN_ROOT}",
+  "marketplacePath": ".claude-plugin/marketplace.json",
+  "marketplaceDescription": "The mcp-relay Claude Code plugin",
+  "agent": {
+    "path": "agents/relay-operator.md",
+    "model": "sonnet",
+    "toolFormat": "csv",
+    "toolPrefix": "mcp__plugin_mcp-relay_relay__",
+    "extraTools": ["Read", "Glob", "Grep"]
+  },
+  "commandMode": "command"
+}

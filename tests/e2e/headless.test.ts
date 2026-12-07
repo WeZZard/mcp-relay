@@ -65,7 +65,7 @@ async function fixture(t: TestContext) {
 function claude(f: { project: string; env: Record<string, string>; owned: Record<string, string> }, prompt: string, maxTurns = 40): Promise<Run> {
   const { project, env } = f;
   return new Promise((done, reject) => {
-    const args = ['--print', '--plugin-dir', repo, '--model', 'sonnet', '--output-format', 'stream-json', '--verbose', '--max-turns', String(maxTurns),
+    const args = ['--print', '--plugin-dir', join(repo, 'plugins', 'claude-code'), '--model', 'sonnet', '--output-format', 'stream-json', '--verbose', '--max-turns', String(maxTurns),
       '--settings', JSON.stringify({ env }), '--allowedTools', `${PREFIX}*`];
     const child: ChildProcess = spawn(claudeExecutable!, args, { cwd: project, env: childEnvironment({ ...f.owned, ...credential, ...env }), stdio: ['pipe', 'pipe', 'pipe'] });
     let stdout = '', stderr = '';

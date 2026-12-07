@@ -1,0 +1,5 @@
+# Generated from core/commands/status.md — edit core/ instead.
+interface:
+  display_name: "Relay Status"
+  short_description: "Report active relay guests and VM leases"
+  default_prompt: "Check active relay guests and VM leases."

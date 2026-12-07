@@ -1,0 +1,58 @@
+{
+  "name": "mcp-relay",
+  "displayName": "MCP Relay",
+  "shortDescription": "Run agent scripts on isolated VMs and durable Macs with snapshot evidence",
+  "description": "Runs an agent's code on fresh, isolated VMs or durable Macs, several at once, each run recorded with evidence",
+  "marketplaceDescription": "The mcp-relay MCP server: runs an agent's code on fresh, isolated VMs, several at once, each run recorded with evidence",
+  "author": {
+    "name": "WeZZard",
+    "url": "https://github.com/WeZZard"
+  },
+  "homepage": "https://github.com/WeZZard/mcp-relay#readme",
+  "repository": "https://github.com/WeZZard/mcp-relay",
+  "license": "MIT",
+  "category": "Developer Tools",
+  "brandColor": "#14181F",
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "vm",
+    "computer-use",
+    "browser-use",
+    "evidence",
+    "macos",
+    "linux"
+  ],
+  "capabilities": [
+    "Interactive",
+    "Read",
+    "Write"
+  ],
+  "suggestedPrompts": [
+    "Probe available VM images and durable Macs across the relay fleet",
+    "Acquire an isolated VM or Xcode-capable Mac and run a recorded check",
+    "Check active relay guests and their VM lease status"
+  ],
+  "tools": [
+    "relay_search",
+    "relay_probe",
+    "relay_acquisition_capabilities",
+    "relay_acquire",
+    "relay_stage",
+    "relay_script",
+    "relay_image",
+    "relay_extract",
+    "relay_finish",
+    "relay_release",
+    "relay_console_resolve",
+    "relay_console_open",
+    "relay_console_cancel",
+    "relay_status"
+  ],
+  "agents": {
+    "relay-operator": {
+      "name": "relay-operator",
+      "description": "Operates one or more guests through the relay's MCP tools for a task to run in a guest, a fresh VM from an image or a durable machine (a real Mac named with `machine`). Give it the task, the image or durable machine to use and the outputs to bring home; it returns the verified package path, each delivered extraction's local destination path, and the separate evidence and execution outcomes."
+    }
+  }
+}

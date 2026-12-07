@@ -1,0 +1,17 @@
+{
+  "host": "antigravity",
+  "outputDir": "plugins/antigravity",
+  "manifestPath": ".antigravity-plugin/plugin.json",
+  "mcpConfigPath": "mcp_config.json",
+  "pluginRootVar": "${PLUGIN_ROOT}",
+  "agent": {
+    "path": "agents/relay-operator.md",
+    "model": "inherit",
+    "subagent": true,
+    "inheritMcp": true,
+    "toolFormat": "yaml-list",
+    "toolPrefix": "mcp-relay_relay:",
+    "extraTools": ["read_file"]
+  },
+  "commandMode": "skill"
+}
