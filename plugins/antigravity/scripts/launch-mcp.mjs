@@ -5,7 +5,7 @@ import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const FALLBACK_PACKAGE = "@wezzard/mcp-relay@0.24.0";
+const FALLBACK_PACKAGE = "@wezzard/mcp-relay@0.24.1";
 const SELF_PATH = realpathSync(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = resolve(dirname(SELF_PATH), '..');
 const FORWARD_ARGS = process.argv.slice(2);

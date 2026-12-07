@@ -1,6 +1,6 @@
 {
   "name": "@wezzard/mcp-relay",
-  "version": "0.24.0",
+  "version": "0.24.1",
   "type": "module",
   "description": "MCP server and multi-host plugin for Antigravity, Claude Code, Codex, and pi. Runs an agent's code on fresh, isolated VMs or durable Macs, several at once, each run recorded with evidence",
   "license": "MIT",
