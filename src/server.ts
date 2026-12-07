@@ -19,7 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { CallToolRequestSchema, ListToolsRequestSchema } from '@modelcontextprotocol/sdk/types.js';
-import { RelayManager, relayManagerFromProcess, guestNetwork, maxGuests, onExit, capacityWait, instructions, relayCall, relayToolInput, relayToolInputSchema, relayTools, type RelayCallResult, type RelayToolAnnotations } from './core.js';
+import { RelayManager, relayManagerFromProcess, guestNetwork, maxGuests, onExit, instructions, relayCall, relayToolInput, relayToolInputSchema, relayTools, type RelayCallResult, type RelayToolAnnotations } from './core.js';
 import { evidenceRoot, isolated, serviceUrl } from './config.js';
 
 export const SERVER_NAME = 'relay';
@@ -123,8 +123,8 @@ async function main(args: string[]): Promise<void> {
   if (args.includes('--instructions')) { process.stdout.write(`${instructions}\n`); return; }
   if (args.includes('--schema')) { process.stdout.write(`${JSON.stringify(allToolDefinitions(), null, 2)}\n`); return; }
   if (args.length) throw new Error('Usage: server.mjs [--instructions | --schema]; with no argument the MCP server speaks on stdin/stdout');
-  // A guest network the relay cannot honour refuses the server at startup (DC-17), as does a guest limit that is not a positive integer (DC-20) an exit behaviour other than pause or release (DC-21) and a capacity wait that is not whole seconds (DC-22).
-  guestNetwork(); maxGuests(); onExit(); capacityWait();
+  // A guest network the relay cannot honour refuses the server at startup (DC-17), as does a guest limit that is not a positive integer (DC-20) or an exit behaviour other than pause or release (DC-21).
+  guestNetwork(); maxGuests(); onExit();
   // Started by the test harness, the server names its machine-service origin
   // at startup and is refused the installed instance's (DC-61).
   if (isolated()) serviceUrl();

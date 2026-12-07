@@ -45,7 +45,49 @@ export interface VmSnapshot extends VmLease {
   grace_hours_remaining?: number;
   actually_running: boolean;
 }
+export interface HostResourcesSnapshot {
+  logical_cpus: number;
+  memory_mb: number;
+  memory_gib: number;
+  reserved_cpus: number;
+  reserved_memory_mb: number;
+  reserved_memory_gib: number;
+}
+export interface HostIsolationState {
+  mode: "idle" | "shared" | "exclusive";
+  exclusive_lease_id: string | null;
+  shared_lease_count: number;
+}
+export interface HostTelemetrySnapshot {
+  cpu_busy_pct: number | null;
+  memory_pressure: string | null;
+  thermal_state: string | null;
+  hid_idle_seconds: number | null;
+  ci_runner_busy: boolean;
+  sampled_at?: string;
+}
+export interface MachineOffer {
+  name: string;
+  kind: "virtual";
+  state: "offer";
+  image: string;
+  image_kind: "macos" | "linux";
+  instance?: string;
+  machine_id?: string | null;
+  base_vm?: string;
+  base_available: boolean;
+  defaults?: { cpu?: number; memory_mb?: number; disk_gb?: number | null };
+  concurrency?: { running: number; limit: number | null; acquirable: boolean };
+  capabilities?: Record<string, unknown> | null;
+}
 export interface MachineList {
+  instance?: string;
+  machine_id?: string | null;
+  role?: "worker" | "control";
+  resources?: HostResourcesSnapshot;
+  isolation_state?: HostIsolationState;
+  telemetry?: HostTelemetrySnapshot;
+  offers?: MachineOffer[];
   machines: Record<string, VmSnapshot>;
   limits: { max_macos_running: number; grace_hours: number };
   pilot_repo: string;
@@ -80,6 +122,10 @@ export interface AcquireRequest {
   vnc?: boolean;
   /** The guest's network (machine-service DC-13): `nat`, or `internet` for a guest that reaches neither the host nor a private network. */
   network?: 'nat' | 'internet';
+  /** Host isolation mode (DC-97). */
+  isolation?: 'shared' | 'exclusive';
+  /** Explicit override allowing an `exclusive` lease on a `control` instance when pinned (DC-98). */
+  allow_control?: boolean;
 }
 /** `lease_id` is required on a durable machine and accepted on a VM (DC-30). */
 export interface LeaseIdentity { lease_id?: string }
@@ -126,26 +172,141 @@ export function machineServiceFromProcess(env: NodeJS.ProcessEnv = process.env, 
 export type VmBackend = Pick<MachineService, 'baseUrl' | 'health' | 'list' | 'images' | 'applications' | 'get' | 'acquire' | 'exec' | 'push' | 'pull' | 'heartbeat' | 'release'> & Partial<Pick<MachineService, 'acquisitionCapabilities' | 'consoleResolve' | 'consoleOpen' | 'consoleCancel' | 'pushBytes' | 'pullBytes' | 'useRelay'>>;
 
 export class MachineServiceError extends Error {
-  /** The host is at capacity, such as its limit on running macOS VMs: nothing was reserved, and the same acquisition may be asked again (DC-22). */
+  /** The host is at capacity, such as its limit on running macOS VMs: nothing was reserved, and the same acquisition may be asked again (DC-22, DC-99). */
   capacity = false;
   constructor(message: string, readonly status?: number, readonly responseBody?: string, options?: ErrorOptions) {
     super(message, options);
     this.name = "MachineServiceError";
+    this.capacity = capacityRefusal(this);
   }
 }
+const CAPACITY_REFUSAL_CODES = new Set([
+  "MACOS_VM_LIMIT_REACHED",
+  "DURABLE_MACHINE_LEASED",
+  "DURABLE_MACHINE_UNAVAILABLE",
+  "EXCLUSIVE_LEASE_HELD",
+  "SHARED_LEASES_ACTIVE",
+  "ROLE_CONTROL_EXCLUDED",
+  "CI_RUNNER_BUSY",
+  "TELEMETRY_UNHEALTHY",
+  "RESOURCE_BUDGET_EXCEEDED",
+]);
+
+const CAPACITY_REFUSAL_PREFIX = /^(macOS VM limit reached|durable machine leased|durable machine unavailable|exclusive lease held|exclusive isolation refused|host resource budget reached|control node )/;
+
 /**
- * machine-service's refusal of an acquisition because the host is at capacity:
- * HTTP 409 whose error is its macOS VM limit, refused before any lease was
- * reserved. Any other 409, or one whose outcome is uncertain, is not (DC-22).
+ * machine-service's refusal of an acquisition because the host is at capacity,
+ * excluded by role, or contended: HTTP 409 carrying a structured capacity code,
+ * `retryable: true`, or a known capacity prefix, refused before any lease was
+ * reserved. Any other 409, or one whose outcome is uncertain, is not (DC-99).
  */
 export function capacityRefusal(error: unknown): boolean {
   if (!(error instanceof MachineServiceError) || error.status !== 409 || !error.responseBody) return false;
   let body: unknown;
   try { body = JSON.parse(error.responseBody); } catch { return false; }
   if (!body || typeof body !== "object") return false;
-  const { error: reason, outcome } = body as { error?: unknown; outcome?: unknown };
-  // A durable machine leased by someone else, or without a GUI session, may free up the same way (DC-34).
-  return typeof reason === "string" && /^(macOS VM limit reached|durable machine leased|durable machine unavailable)/.test(reason) && outcome !== "uncertain";
+  const { error: reason, outcome, code, retryable } = body as { error?: unknown; outcome?: unknown; code?: unknown; retryable?: unknown };
+  if (outcome === "uncertain") return false;
+  if (retryable === true) return true;
+  if (typeof code === "string" && CAPACITY_REFUSAL_CODES.has(code)) return true;
+  return typeof reason === "string" && CAPACITY_REFUSAL_PREFIX.test(reason);
+}
+
+/** Extract structured diagnostics from a capacity/contention `MachineServiceError`. */
+export function parseCapacityRefusal(error: MachineServiceError): {
+  code: string;
+  detail: string;
+  activePurpose?: string | null;
+  leaseTtlRemainingSeconds?: number | null;
+} {
+  let body: Record<string, unknown> | undefined;
+  if (error.responseBody) {
+    try {
+      const parsed = JSON.parse(error.responseBody);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) body = parsed as Record<string, unknown>;
+    } catch { /* ignore */ }
+  }
+  const detail = typeof body?.error === "string" ? body.error : error.message;
+  let code = typeof body?.code === "string" ? body.code : "";
+  if (!code) {
+    if (detail.startsWith("macOS VM limit reached")) code = "MACOS_VM_LIMIT_REACHED";
+    else if (detail.startsWith("durable machine leased")) code = "DURABLE_MACHINE_LEASED";
+    else if (detail.startsWith("durable machine unavailable")) code = "DURABLE_MACHINE_UNAVAILABLE";
+    else if (detail.startsWith("exclusive lease held")) code = "EXCLUSIVE_LEASE_HELD";
+    else if (detail.startsWith("control node ")) code = "ROLE_CONTROL_EXCLUDED";
+    else if (detail.startsWith("host resource budget reached")) code = "RESOURCE_BUDGET_EXCEEDED";
+    else if (detail.includes("CI runner is busy")) code = "CI_RUNNER_BUSY";
+    else if (detail.includes("telemetry unhealthy")) code = "TELEMETRY_UNHEALTHY";
+    else if (detail.includes("shared lease")) code = "SHARED_LEASES_ACTIVE";
+    else code = "CAPACITY_BUSY";
+  }
+  const activeLeases = Array.isArray(body?.active_leases) ? (body.active_leases as Array<Record<string, unknown>>) : [];
+  const first = activeLeases[0];
+  const activePurpose = typeof first?.purpose === "string" ? first.purpose : null;
+  const leaseTtlRemainingSeconds = typeof first?.ttl_remaining_seconds === "number" && Number.isFinite(first.ttl_remaining_seconds)
+    ? first.ttl_remaining_seconds
+    : null;
+  return { code, detail, activePurpose, leaseTtlRemainingSeconds };
+}
+
+export interface CapacityCandidate {
+  instance: string;
+  machine_id?: string | null;
+  kind: "virtual" | "durable";
+  role?: "worker" | "control";
+  reason: string;
+  detail?: string;
+  activePurpose?: string | null;
+  leaseTtlRemainingSeconds?: number | null;
+}
+
+export interface CapacityBusyPayload {
+  error: {
+    code: "CAPACITY_BUSY";
+    retryable: true;
+    retryAfterSeconds: number;
+    message: string;
+    requested: Record<string, unknown>;
+    candidates: CapacityCandidate[];
+  };
+}
+
+/** Fail-fast retryable capacity refusal returned when all capable targets are busy (DC-97, DC-99). */
+export class RelayCapacityError extends Error {
+  readonly code = "CAPACITY_BUSY" as const;
+  readonly retryable = true as const;
+  readonly retryAfterSeconds: number;
+  readonly candidates: CapacityCandidate[];
+  readonly payload: CapacityBusyPayload;
+  constructor(payload: CapacityBusyPayload, options?: ErrorOptions) {
+    super(JSON.stringify(payload, null, 2), options);
+    this.name = "RelayCapacityError";
+    this.payload = payload;
+    this.retryAfterSeconds = payload.error.retryAfterSeconds;
+    this.candidates = payload.error.candidates;
+  }
+}
+
+export interface CapabilityUnavailablePayload {
+  error: {
+    code: "CAPABILITY_UNAVAILABLE";
+    retryable: false;
+    message: string;
+    requested: Record<string, unknown>;
+    instances?: Array<{ instance: string; reachable: boolean; detail: string }>;
+  };
+}
+
+/** Permanent non-retryable refusal when no discovered instance offers the requested image, machine, or capabilities (DC-99). */
+export class RelayCapabilityUnavailableError extends Error {
+  readonly code = "CAPABILITY_UNAVAILABLE" as const;
+  readonly retryable = false as const;
+  readonly payload: CapabilityUnavailablePayload;
+  constructor(payload: CapabilityUnavailablePayload, options?: ErrorOptions) {
+    super(JSON.stringify(payload, null, 2), options);
+    this.name = "RelayCapabilityUnavailableError";
+    this.payload = payload;
+  }
 }
 /**
  * The name machine-service answers in `/health`. vm-service, its name before

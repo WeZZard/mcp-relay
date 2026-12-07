@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, readdir, rm, cp, access, statfs } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
-import { GUEST_NETWORKS, capacityWait, evidenceRoot, guestNetwork, localTartHost, maxGuests, relayStateRoot, type GuestNetwork } from './config.js';
+import { GUEST_NETWORKS, evidenceRoot, guestNetwork, localTartHost, maxGuests, relayStateRoot, type GuestNetwork } from './config.js';
 import { fileURLToPath } from 'node:url';
 import { Relay, type Session, type SnapshotsRequest, type StepDescription } from '@wezzard/relay-driver-host-sdk';
-import { MachineService, MachineServiceError, expectMachineService, machineServiceFromProcess, type VmLease, type VmBackend, type RequestOptions } from './machine-service.js';
+import { MachineService, MachineServiceError, RelayCapabilityUnavailableError, RelayCapacityError, capacityRefusal, expectMachineService, machineServiceFromProcess, parseCapacityRefusal, type CapacityCandidate, type MachineList, type MachineOffer, type VmLease, type VmBackend, type RequestOptions } from './machine-service.js';
+import { CAPABILITY_NAMES, ISOLATION_MODES, ciBusy, ciIdle, computeRetryAfterSeconds, hasAllCapabilities, telemetryUnhealthyReason, type CapabilityName, type IsolationMode } from './capability.js';
 import { canonicalPath, environmentVariables, matchesEnvironment, selectedEnvironment, type SelectedEnvironment } from './environment.js';
 import { homedir } from 'node:os';
 import { Registry, type RegistryRow } from './registry.js';
@@ -34,9 +35,9 @@ export interface ExtractionResult extends Extraction {
   extractedAt: string;
   facts: FileFact[];
 }
-/** Exactly one of `image`, a VM image, and `machine`, a durable machine's name (DC-29). */
-export interface AcquireInput { task: string; image?: string; machine?: string; extractions: Extraction[]; ttlHours?: number; fullWorkspace?: boolean; env?: string; vnc?: boolean;
-  /** The instance an image is acquired from; default the first instance that offers it and has capacity (DC-77). */
+/** Exactly one of `image`, a VM image, `machine`, a durable machine's name, or `require`, required capabilities (DC-29, DC-97). */
+export interface AcquireInput { task: string; image?: string; machine?: string; require?: CapabilityName[]; isolation?: IsolationMode; extractions: Extraction[]; ttlHours?: number; fullWorkspace?: boolean; env?: string; vnc?: boolean;
+  /** The instance an image or require acquisition asks; default an eligible worker chosen by scarcity-aware scoring (DC-77, DC-98). */
   instance?: string }
 /**
  * `guest` names the guest a call acts on (DC-20). The MCP tools require it;
@@ -84,15 +85,27 @@ interface Enclosure {
   consoleObservation?: ConsoleStatus;
   consoleAttempt?: { console_id: string; attempt_id: string; status: string };
   consoleAttemptIds?: string[];
-  /** The host was at capacity and the acquisition waits to be asked again (DC-22). */
-  capacityWait?: { since: string; attempts: number; reason: string };
+  /** The acquisition's requested host isolation mode (DC-97). */
+  isolation?: IsolationMode;
   /** The acquisition's broker grant, kept apart from the lease record that reconciliation replaces; only the answer carries it (RP-11). */
   relay?: RelayGrant;
-  /** The instance an image acquisition chose, and why (DC-77). */
+  /** The instance an image or require acquisition chose, and why (DC-77, DC-98). */
   chosen?: { instance: string | null; machine_id: string | null; reason: string };
 }
-/** An instance an acquisition may ask: its backend, the binding its guest records, whether it is off this host's instance, and why it was chosen. */
-interface Target { backend: VmBackend; binding: BackendBinding; remote: boolean; reason?: string }
+/** An instance target an acquisition may ask: durable machine or virtual VM image, with role and control override. */
+interface Target {
+  backend: VmBackend;
+  binding: BackendBinding;
+  instanceName?: string;
+  machineId?: string | null;
+  remote: boolean;
+  kind: 'virtual' | 'durable';
+  imageName?: string;
+  machineName?: string;
+  role: 'worker' | 'control';
+  allowControl: boolean;
+  reason?: string;
+}
 /** What relay_status, relay_probe and every guest result report about one guest. */
 export interface GuestStatus {
   /** The guest's name in this session; absent only when the session holds no guest. */
@@ -101,8 +114,6 @@ export interface GuestStatus {
   purpose?: string; staged?: boolean; lastError?: string; released?: boolean; active: boolean; guestState?: string;
   previousEvidence?: Array<{ path: string; sessionId: string; guestState?: string }>; recordingResetPending?: boolean; expiresAt?: number; output?: string;
   downloads?: ReturnType<DownloadQueue['counts']>;
-  /** The acquisition waits for a host at capacity: since when, how many refusals, and machine-service's reason (DC-22). */
-  waitingForCapacity?: { since: string; attempts: number; reason: string };
   /** How the guest's operations travel, as machine-service reports it: `relay`, or `ssh-fallback`, which runs outside the desktop session (docs/relay-agent-link.md §6). */
   link?: 'relay' | 'ssh-fallback';
   linkReason?: string;
@@ -133,10 +144,6 @@ export interface ManagerSettings {
   guestNetwork?: GuestNetwork;
   /** The most guests the session holds at once; default MCP_RELAY_MAX_GUESTS (DC-20). */
   maxGuests?: number;
-  /** How long an acquisition waits for a host at capacity, in ms; default MCP_RELAY_CAPACITY_WAIT seconds, 0 for not at all (DC-22). */
-  capacityWaitMs?: number;
-  /** How often a waiting acquisition is asked again; default CAPACITY_RETRY_MS (DC-22). */
-  capacityRetryMs?: number;
   /** How long relay_stage waits for the guest's cua-driver to take a screenshot, in ms; default CAPTURE_READY_WAIT_MS (DC-24). */
   captureReadyWaitMs?: number;
   /** How often relay_stage asks the guest's cua-driver again; default CAPTURE_READY_RETRY_MS (DC-24). */
@@ -185,8 +192,6 @@ export const DOWNLOAD_BOUND = 64;
 export const DOWNLOAD_RETRY_DELAYS_MS = [1000, 3000] as const;
 /** The budget of one catalog question to an instance that answered its `/health`: it may wait 30 s for a rebuild (machine-service IC-3). */
 const CATALOG_TIMEOUT_MS = 35000;
-/** How often an acquisition waiting for capacity is asked again (DC-22). */
-export const CAPACITY_RETRY_MS = 15000;
 /** An image starts cua-driver's daemon at login, which can follow the guest's readiness by tens of seconds (DC-24). */
 export const CAPTURE_READY_WAIT_MS = 120000;
 export const CAPTURE_READY_RETRY_MS = 2000;
@@ -221,7 +226,7 @@ function originUnavailable(error: unknown): boolean {
  * rules also lives in the `relay_probe` and `relay_acquire` descriptions,
  * because not every MCP client surfaces server instructions to the model.
  */
-export const instructions = 'This server offers fourteen tools for guests, machines that run the work you choose to run there: VMs from an image, or durable machines, real Macs named with `machine`: relay_search, relay_probe, relay_acquisition_capabilities, relay_acquire, relay_stage, the run tool relay_script, relay_image, relay_extract, relay_finish, relay_release, relay_console_resolve, relay_console_open, relay_console_cancel and relay_status. relay_script runs a shell, JavaScript, TypeScript or Python script, given inline or as a host file; a command is a shell script, and the script drives whatever the image lists, such as cua-driver, Playwright or Chrome DevTools, through their own libraries or command lines. Staging needs only Node.js in the guest, and a run takes before and after snapshots only when the image lists capture software (cua-driver). Evidence is automatic, and a run\'s after-image is returned as pending and downloaded in the background, so call relay_image with the imageId when you need to see it. Acquire one guest for each machine your work needs; several guests may run at once, up to the session\'s limit that relay_status reports. relay_acquire answers each guest\'s name, `guest`, and every call that acts on a guest names it with `guest`. Calls on different guests run at the same time; calls on one guest keep their order. Work each guest in order: relay_probe, then relay_acquire, then relay_stage, then relay_script, then relay_image or relay_extract as needed, then relay_finish or relay_release; finishing or releasing one guest leaves the others running. Declared extractions land in per-extraction timestamped directories (`extractions/<YYYYMMDDTHHMMSSZ>-<seq>/<relative-path>`) preserving original filenames, relay_extract and relay_finish return each output\'s `destination`, `packagePath` and `extractedAt`, and relay_finish reuses unchanged previously extracted outputs without duplicating them. Always call relay_finish or relay_release explicitly for every guest before you return an answer; ending the session never finishes a guest: it pauses lease renewal and keeps the VMs or, where the relay is set up to, releases them, and the backend\'s own expiry is the last-resort safeguard. A refused, uncertain or nonzero operation keeps the VM so you can diagnose and submit a corrected operation; never replay input whose effect is uncertain. A tool result, an attached image or a verified evidence package, is evidence for a human reviewer, never the review itself. A durable machine is a real Mac on the home network, leased whole for one session: it is not isolated from the home network, a CI job on it holds its lease like any other client and never shares its desktop with yours, and its runs take snapshots only while its cua-driver daemon holds Screen Recording. The relay never targets its own host\'s display and offers no video or spawn API. Every tool\'s text result is capped at 50 KiB / 2000 lines; a larger result is retained whole in a local file the result names.';
+export const instructions = 'This server offers fourteen tools for guests, machines that run the work you choose to run there: VMs from an image, or durable machines, real Macs named with `machine` or selected by capabilities with `require`: relay_search, relay_probe, relay_acquisition_capabilities, relay_acquire, relay_stage, the run tool relay_script, relay_image, relay_extract, relay_finish, relay_release, relay_console_resolve, relay_console_open, relay_console_cancel and relay_status. relay_script runs a shell, JavaScript, TypeScript or Python script, given inline or as a host file; a command is a shell script, and the script drives whatever the image lists, such as cua-driver, Playwright, Xcode/simctl or Chrome DevTools, through their own libraries or command lines. Staging needs only Node.js in the guest, and a run takes before and after snapshots only when the image lists capture software (cua-driver). Evidence is automatic, and a run\'s after-image is returned as pending and downloaded in the background, so call relay_image with the imageId when you need to see it. Acquire one guest for each machine your work needs; several guests may run at once, up to the session\'s limit that relay_status reports. Use `isolation: "exclusive"` for timing-sensitive workloads that require whole-host exclusivity and clean host telemetry. If relay_acquire returns a structured JSON error with `code: "CAPACITY_BUSY"` and `retryable: true`, do not spin in a tight loop: end your turn or schedule a non-blocking wait for `retryAfterSeconds` and retry relay_acquire later; if it returns `code: "CAPABILITY_UNAVAILABLE"` with `retryable: false`, stop and report the missing capability. relay_acquire answers each guest\'s name, `guest`, and every call that acts on a guest names it with `guest`. Calls on different guests run at the same time; calls on one guest keep their order. Work each guest in order: relay_probe, then relay_acquire, then relay_stage, then relay_script, then relay_image or relay_extract as needed, then relay_finish or relay_release; finishing or releasing one guest leaves the others running. Declared extractions land in per-extraction timestamped directories (`extractions/<YYYYMMDDTHHMMSSZ>-<seq>/<relative-path>`) preserving original filenames, relay_extract and relay_finish return each output\'s `destination`, `packagePath` and `extractedAt`, and relay_finish reuses unchanged previously extracted outputs without duplicating them. Always call relay_finish or relay_release explicitly for every guest before you return an answer; ending the session never finishes a guest: it pauses lease renewal and keeps the VMs or, where the relay is set up to, releases them, and the backend\'s own expiry is the last-resort safeguard. A refused, uncertain or nonzero operation keeps the VM so you can diagnose and submit a corrected operation; never replay input whose effect is uncertain. A tool result, an attached image or a verified evidence package, is evidence for a human reviewer, never the review itself. A durable machine is a real Mac on the home network, leased whole for one session: it is not isolated from the home network, and its runs take snapshots only while its cua-driver daemon holds Screen Recording. The relay never targets its own host\'s display and offers no video or spawn API. Every tool\'s text result is capped at 50 KiB / 2000 lines; a larger result is retained whole in a local file the result names.';
 
 /** relay_release's diagnostic when this session owns no lease. */
 export const NO_OWNED_LEASE = 'This session owns no lease: it holds no guest, so nothing was released. Each server process has its own session identity (a new random one unless MCP_RELAY_SESSION sets it); a lease acquired under another identity is not visible here. Restart the server with that MCP_RELAY_SESSION to reconcile and release it, or let the backend TTL expire it.';
@@ -262,10 +267,7 @@ export class RelayManager {
   readonly outputRoot: string;
   /** The most guests this session holds at once (DC-20). */
   readonly maxGuests: number;
-  /** How long an acquisition waits for a host at capacity, and how often it is asked again (DC-22). */
-  readonly capacityWaitMs: number;
-  readonly capacityRetryMs: number;
-  /** Aborted when the session starts to end, so a wait for capacity stops at once (DC-22). */
+  /** Aborted when the session starts to end. */
   readonly ending = new AbortController();
   /** The guests the session holds, by name, in the order they were acquired. */
   private guests = new Map<string, Guest>();
@@ -285,9 +287,6 @@ export class RelayManager {
     if (this.environment && ((options.stateRoot && canonicalPath(options.stateRoot) !== this.environment.profile.relayStateDir) || (options.tartHome && canonicalPath(options.tartHome) !== this.tartHome) || (options.tartPath && canonicalPath(options.tartPath) !== this.tartPath))) throw new Error('Injected paths conflict with the selected environment');
     this.maxGuests = options.maxGuests ?? maxGuests();
     if (!Number.isSafeInteger(this.maxGuests) || this.maxGuests < 1) throw new Error('maxGuests must be a positive integer');
-    this.capacityWaitMs = options.capacityWaitMs ?? capacityWait() * 1000;
-    this.capacityRetryMs = options.capacityRetryMs ?? CAPACITY_RETRY_MS;
-    if (!Number.isFinite(this.capacityWaitMs) || this.capacityWaitMs < 0 || !Number.isFinite(this.capacityRetryMs) || this.capacityRetryMs <= 0) throw new Error('capacityWaitMs must be nonnegative and capacityRetryMs positive');
     this.vm = options.vm ?? new MachineService({ environment: options.environment! });
     const stateRoot = this.environment?.profile.relayStateDir ?? options.stateRoot!;
     this.registry = options.registry ?? new Registry({ managedRoot: this.environment!.profile.relayStateDir });
@@ -397,7 +396,7 @@ export class RelayManager {
       return name;
     }
   }
-  private held() { return this.guests.size ? [...this.guests.values()].map(guest => guest.enclosure?.capacityWait ? `${guest.name} (waiting for capacity)` : guest.name).join(', ') : 'none'; }
+  private held() { return this.guests.size ? [...this.guests.values()].map(guest => guest.name).join(', ') : 'none'; }
   /** The guest a call names; without a name, the session's only guest. */
   private named(guest?: string): Guest {
     if (guest === undefined) {
@@ -467,38 +466,280 @@ export class RelayManager {
     if (guest === undefined && !this.guests.size) return { active: false };
     return this.named(guest).status();
   }
-  /**
-   * The instances an image acquisition may ask, in order (machine-service
-   * FD-7, DC-77): those whose offer of the image has its base built,
-   * and, for `vnc`, a VNC backend for its OS; acquirable offers first, the
-   * loopback instance first within each group, then the others by name.
-   * `wanted` pins one instance. Refused, before anything is reserved, when
-   * no instance offers the image.
-   */
-  async imageTargets(image: string, wanted: string | undefined, vnc: boolean, signal?: AbortSignal): Promise<Target[]> {
-    const { instances, discoveryError } = await this.instances(wanted, signal);
-    const asked = await Promise.all(instances.map(async instance => {
-      if (!instance.reachable) return { instance, error: `unreachable (${instance.error})` };
-      try {
-        const offer = (await instance.backend.images({ timeoutMs: 5000, signal })).images;
-        const facts = offer[image];
-        if (!facts?.base_available) return { instance, error: Object.keys(offer).length ? `offers ${Object.keys(offer).join(', ')}` : 'offers no image' };
-        if (vnc && !(await this.readAcquisitionCapabilities(signal, instance.backend)).options.vnc.backends[facts.kind].available) return { instance, error: `no VNC backend for ${facts.kind}` };
-        return { instance, acquirable: facts.concurrency?.acquirable !== false };
-      } catch (error) { if (signal?.aborted) throw error; return { instance, error: message(error) }; }
-    }));
-    const offering = asked.filter(answer => !answer.error).sort((a, b) => Number(!a.acquirable) - Number(!b.acquirable));
-    if (!offering.length) {
-      const why = asked.map(answer => `${answer.instance.name}: ${answer.error}`).join('; ');
-      if (vnc && asked.some(answer => answer.error?.startsWith('no VNC backend'))) throw new Error(`VNC backend unavailable for this image OS; ordinary acquisition was not attempted (${why})`);
-      throw new Error(`Image unavailable: ${image}: no machine-service instance offers it with its base built (${why})${discoveryError ? `; ${discoveryError}` : ''}; nothing was acquired`);
+  /** Extract active lease purpose and remaining TTL from an instance's `/machines` list for `CAPACITY_BUSY` diagnostics. */
+  private firstActiveLease(leases?: MachineList): { activePurpose: string | null; leaseTtlRemainingSeconds: number | null } {
+    if (!leases?.machines) return { activePurpose: null, leaseTtlRemainingSeconds: null };
+    const active = Object.values(leases.machines).find(m =>
+      m.kind === 'durable'
+        ? (m.state === 'leased' || m.state === 'releasing')
+        : ['pending', 'provisioning', 'running'].includes(String(m.state)),
+    );
+    if (!active) return { activePurpose: null, leaseTtlRemainingSeconds: null };
+    const rem = typeof active.ttl_hours_remaining === 'number' && Number.isFinite(active.ttl_hours_remaining)
+      ? Math.max(0, Math.round(active.ttl_hours_remaining * 3600))
+      : typeof active.ttl_expires_at === 'number' && Number.isFinite(active.ttl_expires_at)
+        ? Math.max(0, Math.round(active.ttl_expires_at - Date.now() / 1000))
+        : null;
+    return { activePurpose: active.purpose ?? null, leaseTtlRemainingSeconds: rem };
+  }
+  /** Evaluate host-level isolation, role, and telemetry eligibility before calling `/acquire` (DC-98, DC-99). */
+  private preflightHostBusy(
+    role: 'worker' | 'control',
+    leases: MachineList | undefined,
+    isolation: IsolationMode,
+    pinned: boolean,
+    record?: Record<string, unknown>,
+  ): { reason: string; detail: string } | undefined {
+    if (role === 'control' && isolation === 'exclusive' && !pinned) {
+      return { reason: 'ROLE_CONTROL_EXCLUDED', detail: 'control instance excluded from unpinned exclusive leases' };
     }
-    return offering.map(({ instance, acquirable }) => ({
-      backend: instance.backend,
-      binding: instance.local ? this.binding() : { endpoint: instance.origin, instance: instance.name, ...(instance.machine_id ? { machine_id: instance.machine_id } : {}) },
-      remote: !instance.local,
-      reason: `chose ${image} (virtual, offer on ${instance.name}${instance.local ? ', the local instance' : ''}${acquirable ? '' : ', not acquirable now'})`,
+    if (leases?.isolation_state?.mode === 'exclusive') {
+      return { reason: 'EXCLUSIVE_LEASE_HELD', detail: 'exclusive lease held on host' };
+    }
+    const activeCount = leases?.isolation_state?.shared_lease_count ?? (
+      leases?.machines
+        ? Object.values(leases.machines).filter(m =>
+          m.kind === 'durable' ? (m.state === 'leased' || m.state === 'releasing') : ['pending', 'provisioning', 'running'].includes(String(m.state)),
+        ).length
+        : 0
+    );
+    if (isolation === 'exclusive' && activeCount > 0) {
+      return { reason: 'SHARED_LEASES_ACTIVE', detail: `${activeCount} shared lease(s) active on host` };
+    }
+    if (isolation === 'exclusive' && ciBusy(leases?.telemetry, record)) {
+      return { reason: 'CI_RUNNER_BUSY', detail: 'CI runner is busy on host' };
+    }
+    if (isolation === 'exclusive') {
+      const unhealthy = telemetryUnhealthyReason(leases?.telemetry);
+      if (unhealthy) return { reason: 'TELEMETRY_UNHEALTHY', detail: `host telemetry unhealthy (${unhealthy})` };
+    }
+    return undefined;
+  }
+  /**
+   * The instances an image acquisition may ask, ranked worker-first with host
+   * role, isolation, and telemetry gating (DC-77, DC-98, DC-99).
+   */
+  async imageTargets(image: string, wanted: string | undefined, vnc: boolean, isolation: IsolationMode, signal?: AbortSignal): Promise<{ targets: Target[]; busyCandidates: CapacityCandidate[] }> {
+    const { instances, discoveryError } = await this.instances(wanted, signal);
+    const pinned = wanted !== undefined;
+    const asked = await Promise.all(instances.map(async (instance, order) => {
+      if (!instance.reachable) return { instance, order, error: `unreachable (${instance.error})` };
+      try {
+        const [imagesRes, listRes] = await Promise.allSettled([
+          instance.backend.images({ timeoutMs: 5000, signal }),
+          instance.backend.list({ timeoutMs: 5000, signal }),
+        ]);
+        if (imagesRes.status === 'rejected') throw imagesRes.reason;
+        const offer = imagesRes.value.images;
+        const facts = offer[image];
+        if (!facts?.base_available) return { instance, order, error: Object.keys(offer).length ? `offers ${Object.keys(offer).join(', ')}` : 'offers no image' };
+        if (vnc && !(await this.readAcquisitionCapabilities(signal, instance.backend)).options.vnc.backends[facts.kind].available) return { instance, order, error: `no VNC backend for ${facts.kind}` };
+        const leases = listRes.status === 'fulfilled' ? listRes.value : undefined;
+        const role: 'worker' | 'control' = leases?.role === 'control' ? 'control' : 'worker';
+        return { instance, order, leases, role, acquirable: facts.concurrency?.acquirable !== false };
+      } catch (error) { if (signal?.aborted) throw error; return { instance, order, error: message(error) }; }
     }));
+    const capable = asked.filter((answer): answer is Extract<typeof answer, { acquirable: boolean }> => !('error' in answer));
+    if (!capable.length) {
+      const why = asked.map(answer => `${answer.instance.name}: ${'error' in answer ? answer.error : 'unavailable'}`).join('; ');
+      if (vnc && asked.some(answer => 'error' in answer && answer.error?.startsWith('no VNC backend'))) throw new Error(`VNC backend unavailable for this image OS; ordinary acquisition was not attempted (${why})`);
+      throw new RelayCapabilityUnavailableError({
+        error: {
+          code: 'CAPABILITY_UNAVAILABLE',
+          retryable: false,
+          message: `Image unavailable: ${image}: no machine-service instance offers it with its base built (${why})${discoveryError ? `; ${discoveryError}` : ''}; nothing was acquired`,
+          requested: { image, isolation },
+          instances: asked.map(answer => ({ instance: answer.instance.name, reachable: answer.instance.reachable, detail: 'error' in answer ? answer.error! : 'unavailable' })),
+        },
+      });
+    }
+    const eligible: Array<{ target: Target; roleRank: number; cpu: number; order: number }> = [];
+    const busyCandidates: CapacityCandidate[] = [];
+    for (const item of capable) {
+      const { instance, order, leases, role, acquirable } = item;
+      const hostBusy = this.preflightHostBusy(role, leases, isolation, pinned);
+      const leaseInfo = this.firstActiveLease(leases);
+      if (hostBusy) {
+        busyCandidates.push({ instance: instance.name, machine_id: instance.machine_id ?? null, kind: 'virtual', role, reason: hostBusy.reason, detail: hostBusy.detail, ...leaseInfo });
+        continue;
+      }
+      if (!acquirable) {
+        busyCandidates.push({ instance: instance.name, machine_id: instance.machine_id ?? null, kind: 'virtual', role, reason: 'MACOS_VM_LIMIT_REACHED', detail: `${image} offer is not acquirable now on ${instance.name}`, ...leaseInfo });
+        continue;
+      }
+      const binding: BackendBinding = instance.local ? this.binding() : { endpoint: instance.origin, instance: instance.name, ...(instance.machine_id ? { machine_id: instance.machine_id } : {}) };
+      eligible.push({
+        target: {
+          backend: instance.backend,
+          binding,
+          instanceName: instance.name,
+          machineId: instance.machine_id ?? null,
+          remote: !instance.local,
+          kind: 'virtual',
+          imageName: image,
+          role,
+          allowControl: isolation === 'exclusive' && pinned && role === 'control',
+          reason: `chose ${image} (virtual, offer on ${instance.name}${instance.local ? ', the local instance' : ''})`,
+        },
+        roleRank: role === 'worker' ? 0 : 1,
+        cpu: typeof leases?.telemetry?.cpu_busy_pct === 'number' ? leases.telemetry.cpu_busy_pct : 0,
+        order,
+      });
+    }
+    eligible.sort((a, b) => (a.roleRank - b.roleRank) || (a.cpu - b.cpu) || (a.order - b.order));
+    return { targets: eligible.map(e => e.target), busyCandidates };
+  }
+  /**
+   * Resolve a capability acquisition (`require`) across all discovered
+   * instances with worker-first and scarcity-aware scoring (DC-97, DC-98, DC-99).
+   */
+  async requireTargets(require: readonly CapabilityName[], wanted: string | undefined, isolation: IsolationMode, signal?: AbortSignal): Promise<{ targets: Target[]; busyCandidates: CapacityCandidate[] }> {
+    const { instances, discoveryError } = await this.instances(wanted, signal);
+    const pinned = wanted !== undefined;
+    const asked = await Promise.all(instances.map(async (instance, order) => {
+      if (!instance.reachable) return { instance, order, error: `unreachable (${instance.error})` };
+      try {
+        const leases = await instance.backend.list({ timeoutMs: 5000, signal });
+        const role: 'worker' | 'control' = leases.role === 'control' ? 'control' : 'worker';
+        let offers: MachineOffer[] = Array.isArray(leases.offers) ? leases.offers : [];
+        if (!Array.isArray(leases.offers)) {
+          // Minimal test mocks may omit `offers` on `/machines`; derive from `/images` when available.
+          const imgRes = await instance.backend.images({ timeoutMs: 5000, signal }).catch(() => undefined);
+          if (imgRes?.images) {
+            offers = Object.entries(imgRes.images).map(([imgName, facts]) => ({
+              name: imgName,
+              kind: 'virtual',
+              state: 'offer',
+              image: imgName,
+              image_kind: facts.kind,
+              instance: instance.name,
+              machine_id: instance.machine_id ?? null,
+              base_vm: facts.base_vm,
+              base_available: facts.base_available,
+              defaults: facts.defaults,
+              concurrency: facts.concurrency,
+              capabilities: null,
+            }));
+          }
+        }
+        return { instance, order, leases, role, offers };
+      } catch (error) { if (signal?.aborted) throw error; return { instance, order, error: message(error) }; }
+    }));
+
+    const eligible: Array<{ target: Target; tier: number; cpu: number; order: number; subOrder: number }> = [];
+    const busyCandidates: CapacityCandidate[] = [];
+    let capableCount = 0;
+
+    for (const item of asked) {
+      if ('error' in item) continue;
+      const { instance, order, leases, role, offers } = item;
+      const builtOffersCount = offers.filter(o => o.base_available !== false).length;
+      const leaseInfo = this.firstActiveLease(leases);
+      const cpu = typeof leases.telemetry?.cpu_busy_pct === 'number' ? leases.telemetry.cpu_busy_pct : 0;
+
+      // 1. Durable machine records on this instance
+      const durableRecords = Object.entries(leases.machines ?? {})
+        .filter(([, rec]) => rec && rec.kind === 'durable')
+        .map(([key, rec]) => ({ key, rec: rec as unknown as Record<string, unknown> }));
+
+      let subOrder = 0;
+      for (const { key, rec } of durableRecords) {
+        if (!hasAllCapabilities(rec, require)) continue;
+        capableCount++;
+        const machineName = typeof rec.name === 'string' && rec.name ? rec.name : key;
+        const hostBusy = this.preflightHostBusy(role, leases, isolation, pinned, rec);
+        const state = typeof rec.state === 'string' ? rec.state : 'available';
+        if (hostBusy) {
+          busyCandidates.push({ instance: instance.name, machine_id: instance.machine_id ?? null, kind: 'durable', role, reason: hostBusy.reason, detail: hostBusy.detail, ...leaseInfo });
+          continue;
+        }
+        if (state === 'leased' || state === 'releasing') {
+          busyCandidates.push({ instance: instance.name, machine_id: instance.machine_id ?? null, kind: 'durable', role, reason: 'DURABLE_MACHINE_LEASED', detail: `durable machine leased: ${machineName}`, ...leaseInfo });
+          continue;
+        }
+        if (state === 'unavailable') {
+          const why = typeof rec.unavailable_reason === 'string' ? rec.unavailable_reason : 'unavailable';
+          busyCandidates.push({ instance: instance.name, machine_id: instance.machine_id ?? null, kind: 'durable', role, reason: 'DURABLE_MACHINE_UNAVAILABLE', detail: `durable machine unavailable: ${machineName} (${why})`, ...leaseInfo });
+          continue;
+        }
+        const idleCi = ciIdle(rec) && !ciBusy(leases.telemetry, rec);
+        const tier = role === 'control'
+          ? 3
+          : (builtOffersCount === 0 && idleCi)
+            ? 0
+            : 1;
+        eligible.push({
+          target: {
+            backend: instance.backend,
+            binding: { endpoint: instance.origin, instance: instance.name, ...(instance.machine_id ? { machine_id: instance.machine_id } : {}) },
+            instanceName: instance.name,
+            machineId: instance.machine_id ?? null,
+            remote: true,
+            kind: 'durable',
+            machineName,
+            role,
+            allowControl: isolation === 'exclusive' && pinned && role === 'control',
+            reason: `chose ${machineName} (durable, ${require.join(', ')}${builtOffersCount === 0 ? ', durable-only worker' : ''})`,
+          },
+          tier,
+          cpu,
+          order,
+          subOrder: subOrder++,
+        });
+      }
+
+      // 2. Virtual machine offers on this instance
+      for (const offer of offers) {
+        if (offer.base_available === false) continue;
+        const offerRec = offer as unknown as Record<string, unknown>;
+        if (!hasAllCapabilities(offerRec, require)) continue;
+        capableCount++;
+        const hostBusy = this.preflightHostBusy(role, leases, isolation, pinned, offerRec);
+        if (hostBusy) {
+          busyCandidates.push({ instance: instance.name, machine_id: instance.machine_id ?? null, kind: 'virtual', role, reason: hostBusy.reason, detail: hostBusy.detail, ...leaseInfo });
+          continue;
+        }
+        if (offer.concurrency?.acquirable === false) {
+          busyCandidates.push({ instance: instance.name, machine_id: instance.machine_id ?? null, kind: 'virtual', role, reason: 'MACOS_VM_LIMIT_REACHED', detail: `${offer.image} offer is not acquirable now on ${instance.name}`, ...leaseInfo });
+          continue;
+        }
+        const binding: BackendBinding = instance.local ? this.binding() : { endpoint: instance.origin, instance: instance.name, ...(instance.machine_id ? { machine_id: instance.machine_id } : {}) };
+        eligible.push({
+          target: {
+            backend: instance.backend,
+            binding,
+            instanceName: instance.name,
+            machineId: instance.machine_id ?? null,
+            remote: !instance.local,
+            kind: 'virtual',
+            imageName: offer.image,
+            role,
+            allowControl: isolation === 'exclusive' && pinned && role === 'control',
+            reason: `chose ${offer.image} (virtual, ${require.join(', ')}, offer on ${instance.name}${instance.local ? ', the local instance' : ''})`,
+          },
+          tier: role === 'control' ? 3 : 2,
+          cpu,
+          order,
+          subOrder: subOrder++,
+        });
+      }
+    }
+
+    if (capableCount === 0) {
+      const summary = asked.map(item => `${item.instance.name}: ${'error' in item ? item.error : 'no matching machine or offer'}`).join('; ');
+      throw new RelayCapabilityUnavailableError({
+        error: {
+          code: 'CAPABILITY_UNAVAILABLE',
+          retryable: false,
+          message: `No machine-service instance offers a durable machine or built VM offer matching require=[${require.join(', ')}] (${summary})${discoveryError ? `; ${discoveryError}` : ''}; nothing was acquired`,
+          requested: { require: [...require], isolation },
+          instances: asked.map(item => ({ instance: item.instance.name, reachable: item.instance.reachable, detail: 'error' in item ? item.error! : 'no matching machine or offer' })),
+        },
+      });
+    }
+
+    eligible.sort((a, b) => (a.tier - b.tier) || (a.cpu - b.cpu) || (a.order - b.order) || (a.subOrder - b.subOrder));
+    return { targets: eligible.map(e => e.target), busyCandidates };
   }
   /** relay_search over every instance's catalog, or the one `instance` names (DC-76). */
   search(input: SearchQuery & { instance?: string }, signal?: AbortSignal, toolCallId?: string) { return this.serialized(async () => {
@@ -523,12 +764,29 @@ export class RelayManager {
       let ownership: string | undefined;
       try { await this.load(); } catch (error) { ownership = `This session's guests could not be loaded: ${message(error)}`; }
       const local = await probeLocal();
-      // Every instance's images and capacity, each under its name; an unreachable one says so (DC-76).
+      // Every instance's role, images, machines, offers, resources, isolation state and telemetry; an unreachable one says so (DC-76, DC-98).
       const { instances, discoveryError } = await this.instances(instance);
       const answers = await Promise.all(instances.map(async found => {
         if (!found.reachable) return { ...instanceSummary(found), diagnostic: found.error };
-        try { const [images, leases] = await Promise.all([found.backend.images({ timeoutMs: 5000 }), found.backend.list({ timeoutMs: 5000 })]); return { ...instanceSummary(found), images, capacity: leases.limits }; }
-        catch (error) { return { ...instanceSummary(found), reachable: false, diagnostic: String(error) }; }
+        const [imagesRes, listRes] = await Promise.allSettled([
+          found.backend.images({ timeoutMs: 5000 }),
+          found.backend.list({ timeoutMs: 5000 }),
+        ]);
+        if (listRes.status === 'rejected') {
+          return { ...instanceSummary(found), reachable: false, diagnostic: String(listRes.reason) };
+        }
+        const leases = listRes.value;
+        return {
+          ...instanceSummary(found),
+          role: leases.role ?? 'worker',
+          ...(imagesRes.status === 'fulfilled' ? { images: imagesRes.value } : { imagesDiagnostic: String(imagesRes.reason) }),
+          capacity: leases.limits,
+          machines: leases.machines ?? {},
+          offers: leases.offers ?? [],
+          resources: leases.resources ?? null,
+          isolationState: leases.isolation_state ?? null,
+          telemetry: leases.telemetry ?? null,
+        };
       }));
       const relay = { reachable: answers.some(answer => answer.reachable), instances: answers, ...(discoveryError ? { discovery: discoveryError } : {}) };
       const facts = { scope: 'host', local, relay, environment: this.environment?.identity, owned: this.status(), ...(ownership ? { ownership } : {}), capabilities: { image: imageCapability } };
@@ -596,10 +854,14 @@ export class RelayManager {
       const network = this.options.guestNetwork ?? guestNetwork();
       if (!(GUEST_NETWORKS as readonly string[]).includes(network)) throw new Error(`guestNetwork must be nat or internet, not ${JSON.stringify(network)}`);
       if (typeof input.task !== 'string' || !TASK.test(input.task)) throw new Error('task must be a lowercase slug (1–36 chars)');
-      if ((input.image === undefined) === (input.machine === undefined)) throw new Error('relay_acquire takes exactly one of image, a VM image, and machine, a durable machine\'s name');
+      const selectors = [input.image !== undefined, input.machine !== undefined, input.require !== undefined].filter(Boolean).length;
+      if (selectors !== 1) throw new Error('relay_acquire takes exactly one of image (a VM image), machine (a durable machine\'s name), or require (required capabilities)');
       if (input.machine !== undefined && (typeof input.machine !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(input.machine))) throw new Error('machine must be a durable machine\'s name, as machctl list shows it');
+      if (input.require !== undefined && (!Array.isArray(input.require) || !input.require.length || !input.require.every(cap => (CAPABILITY_NAMES as readonly string[]).includes(cap)))) throw new Error(`require must be a nonempty array of capabilities (${CAPABILITY_NAMES.join(', ')})`);
+      if (input.isolation !== undefined && !(ISOLATION_MODES as readonly string[]).includes(input.isolation)) throw new Error('isolation must be shared or exclusive');
       if (input.machine !== undefined && input.vnc) throw new Error('A durable machine has no console: view it with Screen Sharing, outside the relay; nothing was acquired');
-      if (input.machine !== undefined && input.instance !== undefined) throw new Error('instance chooses where an image is acquired; a durable machine names its own instance, so nothing was acquired');
+      if (input.require !== undefined && input.vnc) throw new Error('vnc applies only to image acquisitions, not require; nothing was acquired');
+      if (input.machine !== undefined && input.instance !== undefined) throw new Error('instance chooses where an image or require acquisition runs; a durable machine names its own instance, so nothing was acquired');
       if (!Array.isArray(input.extractions) || input.extractions.length > 100) throw new Error('Declare up to 100 extractions before work');
       const names = new Set<string>();
       for (const extraction of input.extractions) {
@@ -903,7 +1165,7 @@ class Guest {
   }
   status(): GuestStatus {
     const e = this.enclosure;
-    return e ? { guest: this.name, task: e.task, backend: e.backend, vm: e.lease?.vm, lease_id: e.lease?.lease_id, console: e.consoleObservation, consoleAttempt: e.consoleAttempt, purpose: e.purpose, staged: e.staged, lastError: e.lastError ?? e.failed, released: e.released, active: e.active ?? false, guestState: e.guestState ?? 'unknown', previousEvidence: e.previousEvidence, recordingResetPending: !!e.pendingReset, expiresAt: e.expiresAt ?? e.lease?.ttl_expires_at, output: e.hostRoot, downloads: this.downloads.counts(), ...(e.capacityWait ? { waitingForCapacity: e.capacityWait } : {}), ...(e.lease?.link ? { link: e.lease.link } : {}), ...(e.lease?.link_reason ? { linkReason: e.lease.link_reason } : {}) } : { guest: this.name, active: false };
+    return e ? { guest: this.name, task: e.task, backend: e.backend, vm: e.lease?.vm, lease_id: e.lease?.lease_id, console: e.consoleObservation, consoleAttempt: e.consoleAttempt, purpose: e.purpose, staged: e.staged, lastError: e.lastError ?? e.failed, released: e.released, active: e.active ?? false, guestState: e.guestState ?? 'unknown', previousEvidence: e.previousEvidence, recordingResetPending: !!e.pendingReset, expiresAt: e.expiresAt ?? e.lease?.ttl_expires_at, output: e.hostRoot, downloads: this.downloads.counts(), ...(e.lease?.link ? { link: e.lease.link } : {}), ...(e.lease?.link_reason ? { linkReason: e.lease.link_reason } : {}) } : { guest: this.name, active: false };
   }
   private async reconcile() {
     const e = this.enclosure; if (!e) return;
@@ -1059,79 +1321,209 @@ class Guest {
    */
   async acquire(input: AcquireInput, network: GuestNetwork, signal?: AbortSignal) {
     const ttlHours = input.ttlHours ?? 4;
-    let owner: DurableOwner | undefined;
+    const effectiveIsolation: IsolationMode = input.isolation ?? 'shared';
+    const requestedSummary: Record<string, unknown> = {
+      ...(input.image !== undefined ? { image: input.image } : {}),
+      ...(input.machine !== undefined ? { machine: input.machine } : {}),
+      ...(input.require !== undefined ? { require: [...input.require] } : {}),
+      ...(input.instance !== undefined ? { instance: input.instance } : {}),
+      isolation: effectiveIsolation,
+    };
+    const buildCapacityError = (candidates: CapacityCandidate[], cause?: unknown) => {
+      const retryAfterSeconds = computeRetryAfterSeconds(candidates);
+      const summaryDetails = candidates
+        .map(c => `${c.instance}: ${c.detail ?? c.reason}`)
+        .join('; ');
+      return new RelayCapacityError({
+        error: {
+          code: 'CAPACITY_BUSY',
+          retryable: true,
+          retryAfterSeconds,
+          message: `All eligible machines are currently busy (${summaryDetails || 'capacity full'}). Enter a non-blocking wait state and retry relay_acquire after ${retryAfterSeconds}s.`,
+          requested: requestedSummary,
+          candidates,
+        },
+      }, cause ? { cause } : undefined);
+    };
+
     let targets: Target[];
+    const busyCandidates: CapacityCandidate[] = [];
     try {
       if (this.m.shuttingDown || this.closed) throw new Error('Relay manager is shutting down');
       if (input.machine) {
-        owner = await this.m.durableOwner(input.machine);
-        targets = [{ backend: owner.backend, binding: { endpoint: owner.origin, instance: owner.instance, ...(owner.machine_id ? { machine_id: owner.machine_id } : {}) }, remote: true }];
-      } else targets = await this.m.imageTargets(input.image!, input.instance, input.vnc === true, signal);
+        let owner: DurableOwner;
+        try {
+          owner = await this.m.durableOwner(input.machine);
+        } catch (error) {
+          if (message(error).includes('No machine-service instance lists a durable machine')) {
+            throw new RelayCapabilityUnavailableError({
+              error: {
+                code: 'CAPABILITY_UNAVAILABLE',
+                retryable: false,
+                message: message(error),
+                requested: requestedSummary,
+              },
+            }, { cause: error });
+          }
+          throw error;
+        }
+        const ownerList = await owner.backend.list({ timeoutMs: 5000, signal }).catch(() => undefined);
+        const ownerRole: 'worker' | 'control' = ownerList?.role === 'control' ? 'control' : 'worker';
+        targets = [{
+          backend: owner.backend,
+          binding: { endpoint: owner.origin, instance: owner.instance, ...(owner.machine_id ? { machine_id: owner.machine_id } : {}) },
+          instanceName: owner.instance,
+          machineId: owner.machine_id ?? null,
+          remote: true,
+          kind: 'durable',
+          machineName: input.machine,
+          role: ownerRole,
+          allowControl: effectiveIsolation === 'exclusive' && ownerRole === 'control',
+        }];
+      } else if (input.require) {
+        const resolved = await this.m.requireTargets(input.require, input.instance, effectiveIsolation, signal);
+        targets = resolved.targets;
+        busyCandidates.push(...resolved.busyCandidates);
+      } else {
+        const resolved = await this.m.imageTargets(input.image!, input.instance, input.vnc === true, effectiveIsolation, signal);
+        targets = resolved.targets;
+        busyCandidates.push(...resolved.busyCandidates);
+      }
+      if (!targets.length) throw buildCapacityError(busyCandidates);
       await this.lock();
     } catch (error) { await this.m.forget(this); throw error; }
+
     const purpose = `relay-${input.task}-${randomUUID().slice(0, 8)}`;
     const startedAt = new Date().toISOString();
     const stamp = startedAt.slice(0, 19).replace(/[T:]/g, '-') + '-Z';
     const environment = this.m.environment;
     const hostRoot = join(this.m.outputRoot, purpose);
-    const subject = input.machine ?? input.image!;
+    const makeRow = (target: Target): RegistryRow => {
+      if (target.kind === 'durable') {
+        return { machine: `${target.machineName} (durable, ${target.binding.endpoint}; ${purpose})`, os: 'macos (durable)', taskName: purpose, agent: `mcp-relay ${this.m.options.sessionId}`, project: this.m.outputRoot, startDate: stamp };
+      }
+      const subject = target.imageName!;
+      return {
+        machine: environment ? `${environment.profile.vmServiceUrl} (${environment.profile.id}; ${purpose})` : target.remote ? `${target.binding.instance} (machine-service ${target.binding.endpoint}; ${purpose})` : `127.0.0.1 (machine-service ${purpose})`,
+        os: subject,
+        taskName: purpose,
+        agent: `mcp-relay ${this.m.options.sessionId}`,
+        project: this.m.outputRoot,
+        startDate: stamp,
+      };
+    };
     const first = targets[0]!;
-    const row: RegistryRow = { machine: owner ? `${input.machine} (durable, ${owner.origin}; ${purpose})` : environment ? `${environment.profile.vmServiceUrl} (${environment.profile.id}; ${purpose})` : first.remote ? `${first.binding.instance} (machine-service ${first.binding.endpoint}; ${purpose})` : `127.0.0.1 (machine-service ${purpose})`, os: owner ? 'macos (durable)' : subject, taskName: purpose, agent: `mcp-relay ${this.m.options.sessionId}`, project: this.m.outputRoot, startDate: stamp };
+    const row = makeRow(first);
+    const initialSubject = first.kind === 'durable' ? first.machineName! : first.imageName!;
     // A durable guest's root moves under the lease's workspace once the lease names it (DC-31).
-    const e: Enclosure = this.enclosure = { backend: first.binding, purpose, task: input.task, image: subject, ...(input.machine ? { machine: input.machine } : {}), startedAt, guestRoot: `/var/tmp/${stamp}-mcp-relay-${purpose}`, hostRoot, ttlHours, extractions: input.extractions, fullWorkspace: input.fullWorkspace ?? false, row, staged: false };
-    // The owner is bound before each attempt, so a refusal is checked on the instance that refused (DC-77).
-    const bind = (target: Target) => { this.owner = target.remote ? target.backend : undefined; e.backend = target.binding; if (target.reason) e.chosen = { instance: target.binding.instance ?? null, machine_id: target.binding.machine_id ?? null, reason: target.reason }; };
+    const e: Enclosure = this.enclosure = {
+      backend: first.binding,
+      purpose,
+      task: input.task,
+      image: initialSubject,
+      ...(first.kind === 'durable' ? { machine: first.machineName } : {}),
+      isolation: effectiveIsolation,
+      startedAt,
+      guestRoot: `/var/tmp/${stamp}-mcp-relay-${purpose}`,
+      hostRoot,
+      ttlHours,
+      extractions: input.extractions,
+      fullWorkspace: input.fullWorkspace ?? false,
+      row,
+      staged: false,
+    };
+    // The owner and target kind are bound before each attempt, supporting mixed durable/virtual failover (DC-77, DC-98).
+    const bind = (target: Target) => {
+      this.owner = target.remote ? target.backend : undefined;
+      e.backend = target.binding;
+      if (target.kind === 'durable') {
+        e.machine = target.machineName;
+        e.image = target.machineName!;
+      } else {
+        delete e.machine;
+        e.image = target.imageName!;
+        e.guestRoot = `/var/tmp/${stamp}-mcp-relay-${purpose}`;
+      }
+      if (target.reason) e.chosen = { instance: target.instanceName ?? target.binding.instance ?? null, machine_id: target.machineId ?? target.binding.machine_id ?? null, reason: target.reason };
+      else delete e.chosen;
+    };
     bind(first);
     let refused = false;
     try { await this.save(); }
     catch (error) { this.enclosure = undefined; await this.m.forget(this); throw error; }
     try {
-      await this.m.registry.add(row);
-      await this.log('acquire-intent', undefined, { ...input, guest: this.name, network });
+      await this.m.registry.add(e.row);
+      await this.log('acquire-intent', undefined, { ...input, guest: this.name, network, isolation: effectiveIsolation });
       try { await cp(join(this.m.root, 'probes'), join(hostRoot, 'host', 'probes'), { recursive: true, errorOnExist: true, force: false, filter: source => !source.endsWith('.tmp') }); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
-      // A host at capacity refuses before it reserves anything, so the same acquisition is asked again until the wait runs out (DC-22).
-      let firstRefusal: number | undefined, granted = 0;
-      acquiring: for (;;) {
-        // Each round asks the targets in order; a capacity refusal passes to the next, and once all refused the round waits (DC-22, DC-77).
-        let capacity: MachineServiceError | undefined;
-        for (const [index, target] of targets.entries()) {
-          bind(target);
-          if (target.reason) await this.log('acquire-choice', undefined, { ...e.chosen, endpoint: target.binding.endpoint });
-          e.acquisitionInFlight = true; await this.save();
-          const asked = Date.now();
-          try {
-            const ttl_hours = Math.min(this.m.renewalWindowMs(), ttlHours * 3600000) / 3600000;
-            // A durable acquisition names the machine and nothing a running Mac cannot apply (DM-3).
-            const answer = await this.vm.acquire(input.machine ? { purpose, machine: input.machine, env: input.env ?? 'none', ttl_hours } : { purpose, image: input.image, env: input.env ?? 'none', ttl_hours, wait: true, network, ...(input.vnc === undefined ? {} : { vnc: input.vnc }) }, { signal });
-            // The credential lives in `relay`, beside the lease record, never inside it (RP-11).
-            e.lease = answer;
-            if (answer.relay) { e.relay = answer.relay; delete e.lease.relay; }
-            if (remoteOwner(e)) {
-              if (e.backend?.machine_id && e.lease.machine_id && e.lease.machine_id !== e.backend.machine_id) await this.unknownOwner(e, new Error(`${e.machine ? 'Durable owner' : 'VM owner'} machine_id mismatch`));
-              e.backend!.machine_id ??= e.lease.machine_id;
-            }
-            if (e.machine) {
-              e.lease.vm = e.machine;
-              e.guestRoot = durableRoot(e.lease.workspace!, purpose);
-            }
-            e.acquisitionInFlight = false; granted = asked; break acquiring;
-          } catch (error) {
-            if (signal?.aborted && error === signal.reason) e.acquisitionInFlight = false;
-            // machine-service refused it: nothing was acquired, and the refusal passes through (DC-20).
-            else if (error instanceof MachineServiceError && error.status !== undefined && error.status >= 400 && error.status < 500) { e.acquisitionInFlight = false; refused = true; }
-            if (!refused || !(error instanceof MachineServiceError && error.capacity)) throw error;
-            firstRefusal ??= asked;
-            if (index + 1 < targets.length) { await this.log('acquire-refused-for-capacity', undefined, { ...e.chosen, reason: error.message }); refused = false; continue; }
-            capacity = error;
+
+      // Fail-fast failover across ranked targets: try each eligible candidate once; on 409 capacity refusal advance to the next, and if all fail return CAPACITY_BUSY immediately (DC-97, DC-99).
+      let lastCapacityError: MachineServiceError | undefined;
+      let grantedTarget: Target | undefined;
+      for (const [index, target] of targets.entries()) {
+        bind(target);
+        if (target.reason) await this.log('acquire-choice', undefined, { ...e.chosen, endpoint: target.binding.endpoint, kind: target.kind });
+        e.acquisitionInFlight = true; await this.save();
+        try {
+          const ttl_hours = Math.min(this.m.renewalWindowMs(), ttlHours * 3600000) / 3600000;
+          const isolationFields = {
+            ...(input.isolation !== undefined ? { isolation: input.isolation } : {}),
+            ...(target.allowControl ? { allow_control: true } : {}),
+          };
+          const answer = await this.vm.acquire(
+            target.kind === 'durable'
+              ? { purpose, machine: target.machineName!, env: input.env ?? 'none', ttl_hours, ...isolationFields }
+              : { purpose, image: target.imageName!, env: input.env ?? 'none', ttl_hours, wait: true, network, ...(input.vnc === undefined ? {} : { vnc: input.vnc }), ...isolationFields },
+            { signal },
+          );
+          // The credential lives in `relay`, beside the lease record, never inside it (RP-11).
+          e.lease = answer;
+          if (answer.relay) { e.relay = answer.relay; delete e.lease.relay; }
+          if (remoteOwner(e)) {
+            if (e.backend?.machine_id && e.lease.machine_id && e.lease.machine_id !== e.backend.machine_id) await this.unknownOwner(e, new Error(`${e.machine ? 'Durable owner' : 'VM owner'} machine_id mismatch`));
+            e.backend!.machine_id ??= e.lease.machine_id;
+          }
+          if (e.machine) {
+            e.lease.vm = e.machine;
+            e.guestRoot = durableRoot(e.lease.workspace!, purpose);
+          }
+          const finalRow = makeRow(target);
+          if (finalRow.machine !== e.row.machine || finalRow.os !== e.row.os) {
+            await this.m.registry.remove(e.row).catch(() => {});
+            e.row = finalRow;
+            await this.m.registry.add(e.row);
+          }
+          e.acquisitionInFlight = false;
+          grantedTarget = target;
+          break;
+        } catch (error) {
+          if (signal?.aborted && error === signal.reason) e.acquisitionInFlight = false;
+          // machine-service refused it: nothing was acquired, and the refusal passes through (DC-20).
+          else if (error instanceof MachineServiceError && error.status !== undefined && error.status >= 400 && error.status < 500) { e.acquisitionInFlight = false; refused = true; }
+          if (!refused || !(error instanceof MachineServiceError && (error.capacity || capacityRefusal(error)))) throw error;
+          const parsed = parseCapacityRefusal(error);
+          busyCandidates.push({
+            instance: target.instanceName ?? target.binding.instance ?? new URL(target.binding.endpoint).host,
+            machine_id: target.machineId ?? target.binding.machine_id ?? null,
+            kind: target.kind,
+            role: target.role,
+            reason: parsed.code,
+            detail: parsed.detail,
+            activePurpose: parsed.activePurpose ?? null,
+            leaseTtlRemainingSeconds: parsed.leaseTtlRemainingSeconds ?? null,
+          });
+          lastCapacityError = error;
+          if (index + 1 < targets.length) {
+            await this.log('acquire-refused-for-capacity', undefined, { ...e.chosen, reason: error.message });
+            refused = false;
+            continue;
           }
         }
-        if (this.m.capacityWaitMs <= 0) throw capacity!;
-        await this.waitForCapacity(e, capacity!, firstRefusal!, signal);
-        refused = false;
       }
-      const waitedForCapacityMs = firstRefusal === undefined ? 0 : granted - firstRefusal;
-      if (e.capacityWait) { delete e.capacityWait; await this.log('capacity-granted', undefined, { waitedForCapacityMs }); }
+      if (!grantedTarget) {
+        refused = true;
+        throw buildCapacityError(busyCandidates, lastCapacityError);
+      }
       if (e.lease?.console) {
         e.lease.console = consoleStatus(e.lease.console);
         e.consoleObservation = e.lease.console;
@@ -1145,34 +1537,21 @@ class Guest {
       // that arrived after the caller cancelled stays owned and renewed, and
       // the error says so, so the agent can continue, finish or release it.
       if (signal?.aborted) throw new Error(`${String(signal.reason)}; the acquisition completed after it was cancelled: VM ${e.lease!.vm} is owned by this session as guest ${this.name}, retained and renewed. Continue with relay_stage, or call relay_finish or relay_release, naming guest ${this.name}.`, { cause: signal.reason });
-      return { ...this.status(), guestRoot: e.guestRoot, workspace: join(e.guestRoot, 'workspace'), declarations: input.extractions, ...(e.machine ? { machine: e.machine, kind: 'durable' as const, network: 'lan' as const } : { network }), ...(e.chosen ? { chosen: e.chosen } : {}), waitedForCapacityMs };
+      return {
+        ...this.status(),
+        guestRoot: e.guestRoot,
+        workspace: join(e.guestRoot, 'workspace'),
+        declarations: input.extractions,
+        ...(e.machine ? { machine: e.machine, kind: 'durable' as const, network: 'lan' as const } : { kind: 'virtual' as const, image: e.image, network }),
+        isolation: effectiveIsolation,
+        ...(e.chosen ? { chosen: e.chosen } : {}),
+      };
     } catch (error) {
       if (refused && await this.withdraw(error)) throw error;
       await this.fail(error);
       if (!this.enclosure || message(error).includes(`guest ${this.name}`)) throw error;
       throw new Error(`${message(error)}\nGuest ${this.name} keeps this acquisition's ownership record: name it to reconcile, stage or release it.`, { cause: error });
     }
-  }
-  /**
-   * The host is at capacity: wait one retry interval, or what is left of
-   * MCP_RELAY_CAPACITY_WAIT, before the acquisition is asked again. Refuses
-   * with machine-service's reason and the time waited once the wait has run out,
-   * or when the call is cancelled or the session ends (DC-22).
-   */
-  private async waitForCapacity(e: Enclosure, refusal: MachineServiceError, since: number, signal?: AbortSignal) {
-    const waited = Date.now() - since, remaining = this.m.capacityWaitMs - waited;
-    const seconds = (ms: number) => Math.round(ms / 100) / 10;
-    if (remaining <= 0) throw new Error(`${refusal.message}; waited ${seconds(waited)} s for capacity, the most MCP_RELAY_CAPACITY_WAIT allows (${seconds(this.m.capacityWaitMs)} s), so nothing was acquired`, { cause: refusal });
-    const attempts = (e.capacityWait?.attempts ?? 0) + 1;
-    if (!e.capacityWait) await this.log('capacity-wait', undefined, { reason: refusal.message, waitMs: this.m.capacityWaitMs, retryMs: this.m.capacityRetryMs });
-    e.capacityWait = { since: new Date(since).toISOString(), attempts, reason: refusal.message }; await this.save();
-    const stop = AbortSignal.any([...(signal ? [signal] : []), this.m.ending.signal]);
-    await new Promise<void>(done => {
-      const timer = setTimeout(done, Math.min(this.m.capacityRetryMs, remaining));
-      stop.addEventListener('abort', () => { clearTimeout(timer); done(); }, { once: true });
-      if (stop.aborted) { clearTimeout(timer); done(); }
-    });
-    if (stop.aborted) throw new Error(`${signal?.aborted ? String(signal.reason) : 'The relay session ended'} while the acquisition waited ${seconds(Date.now() - since)} s for capacity (${refusal.message}), so nothing was acquired`, { cause: refusal });
   }
   /**
    * A refused acquisition acquired nothing: once machine-service lists no VM for

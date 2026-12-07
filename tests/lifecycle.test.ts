@@ -387,22 +387,22 @@ test('DC-21: with MCP_RELAY_ON_EXIT=release, a guest operation that never answer
   await assertReleased(f, relay, owned);
 });
 
-test('DC-22: with MCP_RELAY_ON_EXIT=release, a session that ends while relay_acquire waits for capacity exits at once with nothing acquired', { timeout: 30000 }, async t => {
+test('DC-99: with MCP_RELAY_ON_EXIT=release, a capacity refusal fails fast with CAPACITY_BUSY without leaving a guest, and owned guests still release on EOF', { timeout: 30000 }, async t => {
   const f = await withService(t);
-  const relay = await f.start(f.fake.url, undefined, { MCP_RELAY_ON_EXIT: 'release', MCP_RELAY_CAPACITY_WAIT: '600' });
+  const relay = await f.start(f.fake.url, undefined, { MCP_RELAY_ON_EXIT: 'release' });
   const owned = await twoGuests(f, relay);
-  f.fake.acquireRefusal = { status: 409, body: { error: 'macOS VM limit reached (2 active); release one first' } };
-  const waiting = relay.call('relay_acquire', acquireArgs);
-  await f.fake.arrived('/acquire');
-  const deadline = Date.now() + 5000;
-  while (!JSON.parse((await relay.call('relay_status')).content[0].text).guests.some((guest: any) => guest.waitingForCapacity) && Date.now() < deadline) await sleep(50);
+  f.fake.acquireRefusal = { status: 409, body: { code: 'MACOS_VM_LIMIT_REACHED', error: 'macOS VM limit reached (2 active); release one first' } };
+  const refused = await relay.call('relay_acquire', acquireArgs);
+  assert.equal(refused.isError, true);
+  const payload = JSON.parse(refused.content[0].text);
+  assert.equal(payload.error.code, 'CAPACITY_BUSY');
+  assert.equal(payload.error.retryable, true);
+  assert.equal(f.fake.requests.filter(r => r.path === '/acquire').length, 3, 'the refused acquisition was asked once and failed fast');
+  assert.equal(JSON.parse((await relay.call('relay_status')).content[0].text).guests.length, 2, 'only the two owned guests remain');
   const started = Date.now();
   relay.child.stdin.end();
   const exit = await exitWithin(relay, 10000);
-  assert.ok(exit, 'the server exits without waiting out the capacity wait'); assert.equal(exit.code, 0, relay.stderr());
+  assert.ok(exit, 'the server exits cleanly'); assert.equal(exit.code, 0, relay.stderr());
   assert.ok(Date.now() - started < 8000, `exit took ${Date.now() - started} ms`);
-  void waiting;
   await assertReleased(f, relay, owned);
-  assert.equal(f.fake.requests.filter(r => r.path === '/acquire').length, 3, 'the waiting acquisition was asked once and never granted');
-  assert.equal(await readFile(f.leaseFile(relay, 'lifecycle-3'), 'utf8'), 'null\n', 'the waiting guest holds no record');
 });

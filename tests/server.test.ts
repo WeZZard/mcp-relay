@@ -36,16 +36,6 @@ test('the server refuses to start on a guest network other than nat or internet 
   });
 });
 
-test('the server refuses to start on a capacity wait that is not whole seconds (DC-22)', async () => {
-  for (const value of ['', '-1', '1.5', '30m']) {
-    await assert.rejects(run(process.execPath, [server], { env: childEnvironment({ MCP_RELAY_CAPACITY_WAIT: value, MCP_RELAY_URL: 'http://127.0.0.1:9' }) }), (error: any) => {
-      assert.equal(error.code, 1, value);
-      assert.match(error.stderr, /MCP_RELAY_CAPACITY_WAIT must be a nonnegative integer of seconds/, value);
-      return true;
-    });
-  }
-});
-
 test('the server refuses to start on an exit behaviour other than pause or release (DC-21)', async () => {
   for (const value of ['', 'destroy', 'Release']) {
     await assert.rejects(run(process.execPath, [server], { env: childEnvironment({ MCP_RELAY_ON_EXIT: value, MCP_RELAY_URL: 'http://127.0.0.1:9' }) }), (error: any) => {

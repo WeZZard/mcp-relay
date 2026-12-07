@@ -352,7 +352,7 @@ async function fixture(t: TestContext, patch: Partial<ManagerSettings> = {}) {
   await setPermissions({ code: 0, stdout: daemon() });
   await writeFile(driver, `#!${process.execPath}\nconst fs=require('node:fs');const [a,b,c]=process.argv.slice(2);if(a==='permissions'&&b==='status'&&c==='--json'){const p=JSON.parse(fs.readFileSync(${JSON.stringify(permissions)},'utf8'));process.stdout.write(p.stdout);process.exit(p.code);}if(a!=='call'||b!=='get_desktop_state'||c!=='--json')process.exit(99);const o=JSON.parse(process.argv[5]);fs.appendFileSync(${JSON.stringify(join(root, 'captures.jsonl'))},JSON.stringify(o)+'\\n');fs.writeFileSync(o.screenshot_out_file,Buffer.from('${png}','base64'));console.log(JSON.stringify({screenshot_file_path:o.screenshot_out_file}));`);
   await chmod(driver, 0o700);
-  const options: ManagerOptions = { sessionId: randomUUID(), stateRoot: join(root, 'state'), tartHome: join(root, 'tart'), tartPath: join(root, 'no-tart'), outputRoot: join(root, 'packages'), registry: new Registry(registryPath), vm: virtualOnly(), runtimeBundle: bundle, heartbeatMs: 60000, captureReadyWaitMs: 1000, captureReadyRetryMs: 50, capacityRetryMs: 20, discovery: 'consul', consulFetch: async () => [{ Node: { Node: 'fixture' }, Service: { Address: '127.0.0.1', Port: Number(new URL(service.origin).port), Meta: { instance: service.name, ...(service.machineId ? { machine_id: service.machineId } : {}) } } }], ...patch };
+  const options: ManagerOptions = { sessionId: randomUUID(), stateRoot: join(root, 'state'), tartHome: join(root, 'tart'), tartPath: join(root, 'no-tart'), outputRoot: join(root, 'packages'), registry: new Registry(registryPath), vm: virtualOnly(), runtimeBundle: bundle, heartbeatMs: 60000, captureReadyWaitMs: 1000, captureReadyRetryMs: 50, discovery: 'consul', consulFetch: async () => [{ Node: { Node: 'fixture' }, Service: { Address: '127.0.0.1', Port: Number(new URL(service.origin).port), Meta: { instance: service.name, ...(service.machineId ? { machine_id: service.machineId } : {}) } } }], ...patch };
   const manager = new RelayManager(options);
   t.after(async () => { await manager.release().catch(() => {}); await manager.cleanup('test teardown'); await service.close(); await rm(root, { recursive: true, force: true }); });
   const acquire = (patch: Partial<AcquireInput> = {}) => manager.acquire({ machine: MACHINE, task: 'durable', extractions: [{ name: 'artifact', path: 'artifact.txt' }], ttlHours: 0.5, ...patch });
@@ -423,13 +423,24 @@ test('a durable machine whose cua-driver daemon is not running, or whose status 
   await f.manager.release();
 });
 
-test('a durable machine leased by someone else is waited for (DC-34), and vnc is refused before anything is asked', { timeout: 30000 }, async t => {
-  const f = await fixture(t, { capacityWaitMs: 5000 });
+test('a durable machine leased by someone else fails fast with CAPACITY_BUSY (DC-99), succeeds once free, and vnc is refused before anything is asked', { timeout: 30000 }, async t => {
+  const f = await fixture(t);
   await assert.rejects(f.acquire({ vnc: true, extractions: [] }), /no console/);
   assert.equal(f.service.requests.some(r => r.path === '/acquire'), false);
-  f.service.leasedByOthers = 2;
+  f.service.leasedByOthers = 1;
+  let caught: unknown;
+  try {
+    await f.acquire({ extractions: [] });
+    assert.fail('expected CAPACITY_BUSY');
+  } catch (error) {
+    caught = error;
+  }
+  const payload = JSON.parse((caught as Error).message);
+  assert.equal(payload.error.code, 'CAPACITY_BUSY');
+  assert.equal(payload.error.retryable, true);
+  assert.deepEqual(f.manager.status().guests, []);
   const acquired: any = await f.acquire({ extractions: [] });
-  assert.ok(acquired.waitedForCapacityMs > 0);
+  assert.equal(acquired.vm, MACHINE);
   await f.manager.release();
   assert.equal(f.service.lease, undefined);
 });

@@ -1,6 +1,7 @@
 import { Type, StringEnum } from './typebox.js';
 import type { Static, TSchema } from 'typebox';
 import { Check } from 'typebox/value';
+import { CAPABILITY_NAMES, ISOLATION_MODES } from './capability.js';
 
 const closed = { additionalProperties: false };
 const reason = Type.String({ minLength: 1, maxLength: 4000, pattern: '\\S', description: 'Intent of this execution. Retained as evidence, never identity, authorization or a retry key.' });
@@ -36,11 +37,13 @@ export const relayContract = Type.Union([
   Type.Object({ action: Type.Literal('probe'), scope: Type.Optional(StringEnum(['host', 'guest'] as const)), guest: Type.Optional(guest), instance: Type.Optional(instance) }, closed),
   Type.Object({ action: Type.Literal('acquire'),
     task: Type.String({ pattern: '^[a-z0-9][a-z0-9-]{0,35}$' }),
-    image: Type.Optional(Type.String({ description: 'Image key from relay action=probe, e.g. ubuntu2404 or macos26, for a fresh VM. Give exactly one of image and machine.' })),
-    machine: Type.Optional(Type.String({ pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$', description: 'A durable machine, a real Mac leased whole, by the name machctl list shows, e.g. Build-Mac-1. Give exactly one of image and machine.' })),
-    instance: Type.Optional(instanceNamed('Optional, with image only: acquire from this machine-service instance, by its name, a former name, its machine_id or its origin. Default: the relay chooses an instance that offers the image and has capacity, and says which and why.')),
+    image: Type.Optional(Type.String({ description: 'Image key from relay_probe or relay_search, e.g. ubuntu2404 or macos26, for a fresh VM. Give exactly one of image, machine, or require.' })),
+    machine: Type.Optional(Type.String({ pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$', description: 'A durable machine, a real Mac leased whole, by the name machctl list shows, e.g. Build-Mac-1. Give exactly one of image, machine, or require.' })),
+    require: Type.Optional(Type.Array(StringEnum(CAPABILITY_NAMES), { minItems: 1, maxItems: CAPABILITY_NAMES.length, description: 'Required capabilities, e.g. ["xcode"] or ["metal3", "unreal"]; the relay picks an eligible durable machine or virtual machine offer with scarcity-aware scoring. Give exactly one of image, machine, or require.' })),
+    isolation: Type.Optional(StringEnum(ISOLATION_MODES, { description: 'Host isolation mode: "shared" (default) allows sibling leases within host budgets; "exclusive" acquires a whole-host lock guarded by live telemetry and CI contention checks.' })),
+    instance: Type.Optional(instanceNamed('Optional, with image or require only: acquire from this machine-service instance, by its name, a former name, its machine_id or its origin. Default: the relay chooses an eligible worker instance and says which and why.')),
     extractions: Type.Array(Type.Object({ path: Type.String({ description: 'Relative guest-workspace path; no traversal or symlinks.' }), name: Type.String({ description: 'Unique output basename.' }) }, closed), { maxItems: 100 }),
-    vnc: Type.Optional(Type.Boolean({ description: 'Prepare guest console sharing, default false. Never opens a viewer automatically.' })),
+    vnc: Type.Optional(Type.Boolean({ description: 'Prepare guest console sharing, default false (image acquisitions only). Never opens a viewer automatically.' })),
     ttlHours: Type.Optional(Type.Number({ minimum: 0.1, maximum: 720 })),
     env: Type.Optional(Type.String({ description: 'Credential pack, default none; never baked into images.' })),
     fullWorkspace: Type.Optional(Type.Boolean({ description: 'Explicit opt-in to deliver the entire workspace.' })),
@@ -109,8 +112,13 @@ export function toolInputSchema(action: RelayAction): Record<string, unknown> {
 export function validateRelayInput(value: unknown): asserts value is RelayInput {
   if (!Check(relayContract, value)) throw new Error('Invalid relay input: action is required; a call that acts on a guest names it with guest, the name relay_acquire answered; console-open requires nonblank reason. Supply only the fields for the selected action.');
   if (value.action === 'probe' && value.scope === 'guest' && value.guest === undefined) throw new Error('Invalid relay input: relay_probe with scope "guest" names the guest to probe with guest, the name relay_acquire answered.');
-  if (value.action === 'acquire' && (value.image === undefined) === (value.machine === undefined)) throw new Error('Invalid relay input: relay_acquire takes exactly one of image, a VM image, and machine, a durable machine\'s name.');
-  if (value.action === 'acquire' && value.machine !== undefined && value.instance !== undefined) throw new Error('Invalid relay input: instance chooses where an image is acquired; a durable machine names its own instance.');
+  if (value.action === 'acquire') {
+    const selectors = [value.image !== undefined, value.machine !== undefined, value.require !== undefined].filter(Boolean).length;
+    if (selectors !== 1) throw new Error('Invalid relay input: relay_acquire takes exactly one of image (a VM image), machine (a durable machine\'s name), or require (required capabilities).');
+    if (value.machine !== undefined && value.instance !== undefined) throw new Error('Invalid relay input: instance chooses where an image or require acquisition runs; a durable machine names its own instance.');
+    if (value.vnc === true && value.machine !== undefined) throw new Error('Invalid relay input: a durable machine has no console; vnc applies only to image acquisitions.');
+    if (value.vnc === true && value.require !== undefined) throw new Error('Invalid relay input: vnc applies only to image acquisitions, not require.');
+  }
   if (value.action === 'probe' && value.scope === 'guest' && value.instance !== undefined) throw new Error('Invalid relay input: relay_probe with scope "guest" probes the guest that guest names, on its own instance; instance applies to scope "host".');
   if (value.action === 'run') {
     if (value.diagnostic && value.language !== 'shell') throw new Error('Invalid relay input: only a shell script may be diagnostic, because a diagnostic run goes through machine-service without the receiver.');

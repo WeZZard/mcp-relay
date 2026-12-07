@@ -20,7 +20,7 @@ flowchart LR
 
 ## 2. Choosing a machine (DC-29, DC-35, DC-37)
 
-- `relay_acquire` takes exactly one of `image` and `machine`. `machine` is the durable machine's name as `machctl list` shows it, such as `Mac-A`.
+- `relay_acquire` takes exactly one of `image`, `machine`, or `require` (DC-29, DC-97). `machine` is the durable machine's name as `machctl list` shows it, such as `Mac-A`, and `require` selects any durable machine or virtual machine offer carrying all listed capabilities.
 - The relay finds the instance that owns the machine, as machctl does, with the same discovery that its questions and image acquisitions use ([instances.md §2](instances.md#2-finding-the-instances-dc-7x-fed-1)) ([FD-2](../../vm-service/docs/arch/federation.md#fd-2-discovery)):
   1. It asks the loopback instance at `MCP_RELAY_URL` (default `http://localhost:6240`) for `/health` and `GET /machines`.
   2. It finds the other instances in the mode `MACHINE_SERVICE_DISCOVERY` chooses, as machine-service and machctl do (machine-service DC-84):
@@ -30,13 +30,13 @@ flowchart LR
   4. The owner is the instance whose list holds a record of `kind: "durable"` with that name. The same instance reached twice, such as the loopback instance and its own advertisement, counts once by `machine_id` and port, or by instance name when no machine ID is available. No owner, or two instances, refuses the acquisition before anything is reserved.
 - The relay talks to a non-loopback origin only when discovery found it. The agent cannot name an address. Redirects and credentials in a URL stay refused.
 - The guest's record keeps the owner's origin, instance name and `machine_id` when available. A restored guest follows that machine ID across a changed name or origin, as §8 describes. Without a saved machine ID, it still requires the original name, origin and instance name.
-- A durable acquisition sends `machine`, `purpose`, `ttl_hours` and `env`. It sends none of `image`, `network`, `vnc` or `wait`, which machine-service refuses for a durable machine, so `vnc` is refused before anything is asked.
+- A durable acquisition sends `machine`, `purpose`, `ttl_hours`, `env`, and, when requested, `isolation` and `allow_control` (DC-97, DC-98). It sends none of `image`, `network`, `vnc`, or `wait`, which machine-service refuses for a durable machine, so `vnc` is refused before anything is asked.
 
 ## 3. Lease operations (DC-30, DC-34)
 
 - Every operation on a lease carries its `lease_id`: exec, push, pull, heartbeat and release. machine-service requires it on a durable machine and accepts it on a VM, so one rule serves both.
 - The relay reads a durable record as a lease: its `name` is the machine's name, and `image` and `image_kind` are `null`.
-- `durable machine leased` and `durable machine unavailable` are capacity refusals. relay_acquire waits for them as for the macOS VM limit (DC-22).
+- `durable machine leased`, `durable machine unavailable`, `exclusive lease held`, `exclusive isolation refused`, `host resource budget reached`, and `control node` HTTP 409 responses are capacity and contention refusals. When no other eligible candidate can serve the request, `relay_acquire` withdraws the ungranted guest record cleanly and fails fast with structured JSON `CAPACITY_BUSY` (`retryable: true`, `retryAfterSeconds`) so the caller agent enters a non-blocking wait state rather than blocking inside `relay_acquire` (DC-97, DC-99).
 
 ## 4. Files and staging (DC-31)
 

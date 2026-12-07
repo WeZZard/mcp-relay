@@ -5087,12 +5087,25 @@ var MachineServiceError = class extends Error {
     this.status = status;
     this.responseBody = responseBody;
     this.name = "MachineServiceError";
+    this.capacity = capacityRefusal(this);
   }
   status;
   responseBody;
-  /** The host is at capacity, such as its limit on running macOS VMs: nothing was reserved, and the same acquisition may be asked again (DC-22). */
+  /** The host is at capacity, such as its limit on running macOS VMs: nothing was reserved, and the same acquisition may be asked again (DC-22, DC-99). */
   capacity = false;
 };
+var CAPACITY_REFUSAL_CODES = /* @__PURE__ */ new Set([
+  "MACOS_VM_LIMIT_REACHED",
+  "DURABLE_MACHINE_LEASED",
+  "DURABLE_MACHINE_UNAVAILABLE",
+  "EXCLUSIVE_LEASE_HELD",
+  "SHARED_LEASES_ACTIVE",
+  "ROLE_CONTROL_EXCLUDED",
+  "CI_RUNNER_BUSY",
+  "TELEMETRY_UNHEALTHY",
+  "RESOURCE_BUDGET_EXCEEDED"
+]);
+var CAPACITY_REFUSAL_PREFIX = /^(macOS VM limit reached|durable machine leased|durable machine unavailable|exclusive lease held|exclusive isolation refused|host resource budget reached|control node )/;
 function capacityRefusal(error) {
   if (!(error instanceof MachineServiceError) || error.status !== 409 || !error.responseBody) return false;
   let body;
@@ -5102,8 +5115,11 @@ function capacityRefusal(error) {
     return false;
   }
   if (!body || typeof body !== "object") return false;
-  const { error: reason, outcome } = body;
-  return typeof reason === "string" && /^(macOS VM limit reached|durable machine leased|durable machine unavailable)/.test(reason) && outcome !== "uncertain";
+  const { error: reason, outcome, code, retryable } = body;
+  if (outcome === "uncertain") return false;
+  if (retryable === true) return true;
+  if (typeof code === "string" && CAPACITY_REFUSAL_CODES.has(code)) return true;
+  return typeof reason === "string" && CAPACITY_REFUSAL_PREFIX.test(reason);
 }
 var SERVICE_NAME = "machine-service";
 function expectMachineService(health, origin) {

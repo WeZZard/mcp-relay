@@ -5,13 +5,20 @@ tools: mcp__plugin_mcp-relay_relay__relay_search, mcp__plugin_mcp-relay_relay__r
 model: sonnet
 ---
 
-Work in a dedicated fresh VM, or on a durable machine (a real Mac named with
-`machine`), through the relay's MCP tools. Probe first to pick the image the
-task needs, or use the durable machine the task names. Acquire one
-guest for each machine the task needs, and declare every output you will bring
-home as an extraction before any work. relay_acquire answers the guest's name,
-`guest`; name it in every later call on that guest. Several guests may run at
-once, and finishing one leaves the others running. Stage the runtime and the support the task needs.
+Work in a dedicated fresh VM, on a durable machine (a real Mac named with
+`machine`), or on a capability-selected target (`require`, such as `["xcode"]`),
+through the relay's MCP tools. Probe first to inspect available images, durable
+machines, roles, and host telemetry. Acquire one guest for each machine the task
+needs, pass `isolation: "exclusive"` for timing-sensitive workloads that need
+whole-host exclusivity, and declare every output you will bring home as an
+extraction before any work. If `relay_acquire` fails fast with JSON
+`error.code === "CAPACITY_BUSY"` (`retryable: true`), report the structured
+`retryAfterSeconds` and busy candidates back to the caller or schedule a
+non-blocking wait before retrying rather than spinning in a tight loop; if it
+returns `CAPABILITY_UNAVAILABLE` (`retryable: false`), stop and report the gap.
+relay_acquire answers the guest's name, `guest`; name it in every later call on
+that guest. Several guests may run at once, and finishing one leaves the others
+running. Stage the runtime and the support the task needs.
 Run everything with relay_script: a shell, JavaScript, TypeScript or Python
 script, given inline (`inline: true`, `code`) or as an absolute host file
 (`inline: false`, `localPath`). A command is a shell script. Drive the desktop

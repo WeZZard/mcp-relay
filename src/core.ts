@@ -14,10 +14,12 @@ export { relayTools, relayToolInput, relayToolInputSchema, relayResultKind, rela
 export type { RelayTool, RelayToolAnnotations, RelayCallResult, RelayRendered, RelayImageContent } from './surface.js';
 export { deliverPackage, verifyDeliveredPackage } from './package.js';
 export type { DeliverPackageOptions, DeliveryResult, DeliveredExtraction } from './package.js';
-export { MachineService, MachineServiceError, AcquireIndeterminateError, capacityRefusal, expectMachineService, SERVICE_NAME } from './machine-service.js';
-export type { VmLease, MachineList, VmImages, MachineServiceOptions, VmBackend } from './machine-service.js';
+export { MachineService, MachineServiceError, AcquireIndeterminateError, RelayCapacityError, RelayCapabilityUnavailableError, capacityRefusal, parseCapacityRefusal, expectMachineService, SERVICE_NAME } from './machine-service.js';
+export type { VmLease, MachineList, MachineOffer, HostResourcesSnapshot, HostIsolationState, HostTelemetrySnapshot, CapacityCandidate, CapacityBusyPayload, CapabilityUnavailablePayload, VmImages, MachineServiceOptions, VmBackend } from './machine-service.js';
+export { CAPABILITY_NAMES, ISOLATION_MODES, EXCLUSIVE_MAX_CPU_BUSY_PCT, hasCapability, hasAllCapabilities, telemetryUnhealthyReason } from './capability.js';
+export type { CapabilityName, IsolationMode } from './capability.js';
 export { probeLocal } from './probe.js';
-export { relayStateRoot, evidenceRoot, guestNetwork, GUEST_NETWORKS, maxGuests, DEFAULT_MAX_GUESTS, onExit, ON_EXIT, capacityWait, DEFAULT_CAPACITY_WAIT_S } from './config.js';
+export { relayStateRoot, evidenceRoot, guestNetwork, GUEST_NETWORKS, maxGuests, DEFAULT_MAX_GUESTS, onExit, ON_EXIT } from './config.js';
 export type { GuestNetwork, OnExit } from './config.js';
 export { loadEnvironment, selectedEnvironment, environmentVariables, matchesEnvironment, canonicalPath, LEGACY_PROFILE } from './environment.js';
 export type { VmEnvironment, EnvironmentIdentity, SelectedEnvironment } from './environment.js';
