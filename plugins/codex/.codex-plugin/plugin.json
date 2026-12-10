@@ -1,6 +1,6 @@
 {
   "name": "mcp-relay",
-  "version": "0.24.1",
+  "version": "0.24.2",
   "description": "Runs an agent's code on fresh, isolated VMs or durable Macs, several at once, each run recorded with evidence",
   "author": {
     "name": "WeZZard",
