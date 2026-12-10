@@ -1,3 +1,4 @@
+import { cuaCall, cuaPermissionStatus } from './cua-driver.js';
 import { command } from './util.js';
 
 type Fact<T> = { value: T | null; source: string; diagnostic?: string };
@@ -6,9 +7,9 @@ export async function probeLocal(run = command, platform = process.platform) {
     try { const result = await run(argv); if (result.code) throw new Error(result.stderr || `exit ${result.code}`); return { value: parse(result.stdout), source: argv.join(' ') }; }
     catch (error) { return { value: null, source: argv.join(' '), diagnostic: String(error) }; }
   }
-  const permissions = await observe(['cua-driver', 'permissions', 'status', '--json'], JSON.parse);
-  const recorder = await observe(['cua-driver', 'call', 'get_recording_state', '--json', '{}'], JSON.parse);
-  const foreground = await observe(['cua-driver', 'call', 'list_apps', '--json', '{}'], text => {
+  const permissions = await observe(cuaPermissionStatus('cua-driver'), JSON.parse);
+  const recorder = await observe(cuaCall('cua-driver', 'get_recording_state'), JSON.parse);
+  const foreground = await observe(cuaCall('cua-driver', 'list_apps'), text => {
     const data = JSON.parse(text); return data.apps?.filter((app: { active?: boolean }) => app.active).map((app: { name: string; bundle_id: string; pid: number }) => ({ name: app.name, bundleId: app.bundle_id, pid: app.pid })) ?? null;
   });
   const session = platform === 'darwin'

@@ -23230,6 +23230,17 @@ function computeRetryAfterSeconds(candidates2) {
   return Math.max(15, Math.min(60, soonest));
 }
 
+// src/cua-driver.ts
+function cuaCall(driver, tool, args = {}) {
+  return [driver, "call", tool, JSON.stringify(args)];
+}
+function cuaPermissionStatus(driver) {
+  return [driver, "permissions", "status", "--json"];
+}
+function cuaDesktopCapture(driver, outFile, fullSize) {
+  return cuaCall(driver, "get_desktop_state", fullSize ? { screenshot_out_file: outFile, max_image_dimension: 0 } : { screenshot_out_file: outFile });
+}
+
 // src/manager.ts
 import { homedir as homedir4 } from "node:os";
 
@@ -25217,9 +25228,9 @@ async function probeLocal(run = command, platform = process.platform) {
       return { value: null, source: argv.join(" "), diagnostic: String(error2) };
     }
   }
-  const permissions = await observe(["cua-driver", "permissions", "status", "--json"], JSON.parse);
-  const recorder = await observe(["cua-driver", "call", "get_recording_state", "--json", "{}"], JSON.parse);
-  const foreground = await observe(["cua-driver", "call", "list_apps", "--json", "{}"], (text5) => {
+  const permissions = await observe(cuaPermissionStatus("cua-driver"), JSON.parse);
+  const recorder = await observe(cuaCall("cua-driver", "get_recording_state"), JSON.parse);
+  const foreground = await observe(cuaCall("cua-driver", "list_apps"), (text5) => {
     const data = JSON.parse(text5);
     return data.apps?.filter((app) => app.active).map((app) => ({ name: app.name, bundleId: app.bundle_id, pid: app.pid })) ?? null;
   });
@@ -36423,7 +36434,7 @@ VM state: ${JSON.stringify(this.status())}`, { cause: error2 });
     let answer;
     if (software && typeof software === "object" && software.cua_driver) {
       try {
-        answer = await this.channel.exec(e.lease.vm, [cuaDriver, "permissions", "status", "--json"], 3e4, { signal });
+        answer = await this.channel.exec(e.lease.vm, cuaPermissionStatus(cuaDriver), 3e4, { signal });
       } catch (error2) {
         if (signal?.aborted) throw error2;
         answer = { error: message(error2) };
@@ -36445,7 +36456,7 @@ VM state: ${JSON.stringify(this.status())}`, { cause: error2 });
     await transfer.checked(["/bin/mkdir", "-p", join13(e.guestRoot, "state")], void 0, signal);
     for (let attempt = 1; ; attempt++) {
       try {
-        await transfer.checked([cuaDriver, "call", "get_desktop_state", "--json", JSON.stringify({ screenshot_out_file: probe })], 6e4, signal);
+        await transfer.checked(cuaDesktopCapture(cuaDriver, probe, false), 6e4, signal);
         await transfer.checked([node2, "-e", 'require("node:fs").rmSync(process.argv[1], { force: true })', probe], void 0, signal);
         if (attempt > 1) await this.log("capture-ready", void 0, { waitedMs: Date.now() - since, attempts: attempt });
         return;

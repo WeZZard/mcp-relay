@@ -8,6 +8,7 @@ import {
   AdmissionEngine, AdmissionRefusedError, CaptureGate, RecordStore, SnapshotStore,
   type ActionParams, type SnapshotCaptureFn,
 } from "@wezzard/relay-driver-remote-runtime";
+import { cuaDesktopCapture, rejectsField } from "../cua-driver.js";
 import { afterRequested, declinedPath, safeId, validateImageEvidence, type GuestImageEvidence, type GuestRequest, type GuestSnapshotDescriptor } from "./image-evidence.js";
 
 // The receipt contract is shared with the host image store; re-exported here for the receiver's callers.
@@ -228,11 +229,29 @@ export async function interpreterArgv(language: string | undefined, path: string
   throw new Error(`the guest has no tsx on its PATH, and its Node.js ${node.version} predates type stripping (22.6), so a TypeScript script cannot run; write it in JavaScript instead`);
 }
 
+/**
+ * Takes a full-resolution display snapshot into `outFile`. It asks for the
+ * uncapped image first, and asks again without the cap field when the driver
+ * predates it. The reported path is compared after resolving symlinks, because
+ * cua-driver 0.73 reports `/private/var/...` for a `/var/...` request on macOS.
+ */
 async function captureWithDriver(outFile: string, driver: string, dispatch: typeof runArgv = runArgv): Promise<void> {
-  const result = await dispatch([driver, "call", "get_desktop_state", "--json", JSON.stringify({ screenshot_out_file: outFile })], { env: process.env, timeoutMs: 60_000 });
+  const capture = (fullSize: boolean) => dispatch(cuaDesktopCapture(driver, outFile, fullSize), { env: process.env, timeoutMs: 60_000 });
+  let result = await capture(true);
+  if (result.exitStatus.code === 0 && rejectsField(result.stdout, "max_image_dimension")) result = await capture(false);
   if (result.exitStatus.code !== 0 || result.timedOut || result.outputTruncated || result.spawnError || result.terminationConfirmed !== true) throw new Error(`display capture unavailable: ${JSON.stringify({ exitStatus: result.exitStatus, timedOut: result.timedOut, outputTruncated: result.outputTruncated, spawnError: result.spawnError, terminationConfirmed: result.terminationConfirmed, terminationDiagnostic: result.terminationDiagnostic, stdout: result.stdout?.slice(0, 1500), stderr: result.stderr?.slice(0, 1500) })}`);
   const value = JSON.parse(result.stdout ?? "") as { screenshot_file_path?: string };
-  if (value.screenshot_file_path !== outFile) throw new Error("display capture returned a missing or mismatched screenshot_file_path");
+  if (typeof value.screenshot_file_path !== "string" || !(await samePath(value.screenshot_file_path, outFile))) throw new Error("display capture returned a missing or mismatched screenshot_file_path");
+}
+
+/** Whether two paths name the same existing file once symlinks are resolved. */
+async function samePath(reported: string, requested: string): Promise<boolean> {
+  if (reported === requested) return true;
+  try {
+    return (await realpath(reported)) === (await realpath(requested));
+  } catch {
+    return false;
+  }
 }
 
 /**

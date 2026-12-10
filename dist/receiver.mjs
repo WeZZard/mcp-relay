@@ -827,6 +827,22 @@ function describe(value) {
   return value;
 }
 
+// src/cua-driver.ts
+function cuaCall(driver, tool, args = {}) {
+  return [driver, "call", tool, JSON.stringify(args)];
+}
+function cuaDesktopCapture(driver, outFile, fullSize) {
+  return cuaCall(driver, "get_desktop_state", fullSize ? { screenshot_out_file: outFile, max_image_dimension: 0 } : { screenshot_out_file: outFile });
+}
+function rejectsField(stdout, field) {
+  try {
+    const answer2 = JSON.parse(stdout ?? "");
+    return answer2.code === "invalid_arguments" && typeof answer2.detail === "string" && answer2.detail.includes(field);
+  } catch {
+    return false;
+  }
+}
+
 // src/guest/image-evidence.ts
 var safeId = (value) => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,159}$/.test(value);
 var declinedPath = (executionId) => ["state", "receiver", "declined", `${executionId}.json`];
@@ -1062,10 +1078,20 @@ async function interpreterArgv(language, path, find = onPath, node = { execPath:
   throw new Error(`the guest has no tsx on its PATH, and its Node.js ${node.version} predates type stripping (22.6), so a TypeScript script cannot run; write it in JavaScript instead`);
 }
 async function captureWithDriver(outFile, driver, dispatch = runArgv) {
-  const result = await dispatch([driver, "call", "get_desktop_state", "--json", JSON.stringify({ screenshot_out_file: outFile })], { env: process.env, timeoutMs: 6e4 });
+  const capture = (fullSize) => dispatch(cuaDesktopCapture(driver, outFile, fullSize), { env: process.env, timeoutMs: 6e4 });
+  let result = await capture(true);
+  if (result.exitStatus.code === 0 && rejectsField(result.stdout, "max_image_dimension")) result = await capture(false);
   if (result.exitStatus.code !== 0 || result.timedOut || result.outputTruncated || result.spawnError || result.terminationConfirmed !== true) throw new Error(`display capture unavailable: ${JSON.stringify({ exitStatus: result.exitStatus, timedOut: result.timedOut, outputTruncated: result.outputTruncated, spawnError: result.spawnError, terminationConfirmed: result.terminationConfirmed, terminationDiagnostic: result.terminationDiagnostic, stdout: result.stdout?.slice(0, 1500), stderr: result.stderr?.slice(0, 1500) })}`);
   const value = JSON.parse(result.stdout ?? "");
-  if (value.screenshot_file_path !== outFile) throw new Error("display capture returned a missing or mismatched screenshot_file_path");
+  if (typeof value.screenshot_file_path !== "string" || !await samePath(value.screenshot_file_path, outFile)) throw new Error("display capture returned a missing or mismatched screenshot_file_path");
+}
+async function samePath(reported, requested) {
+  if (reported === requested) return true;
+  try {
+    return await realpath(reported) === await realpath(requested);
+  } catch {
+    return false;
+  }
 }
 async function receive(input, options = {}) {
   const result = await answer(input, options);

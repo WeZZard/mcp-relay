@@ -7,6 +7,7 @@ import { Relay, type Session, type SnapshotsRequest, type StepDescription } from
 import { MachineService, MachineServiceError, RelayCapabilityUnavailableError, RelayCapacityError, capacityRefusal, expectMachineService, machineServiceFromProcess, parseCapacityRefusal, type CapacityCandidate, type MachineList, type MachineOffer, type VmLease, type VmBackend, type RequestOptions } from './machine-service.js';
 import { CAPABILITY_NAMES, ISOLATION_MODES, ciBusy, ciIdle, computeRetryAfterSeconds, hasAllCapabilities, telemetryUnhealthyReason, type CapabilityName, type IsolationMode } from './capability.js';
 import { canonicalPath, environmentVariables, matchesEnvironment, selectedEnvironment, type SelectedEnvironment } from './environment.js';
+import { cuaDesktopCapture, cuaPermissionStatus } from './cua-driver.js';
 import { homedir } from 'node:os';
 import { Registry, type RegistryRow } from './registry.js';
 import type { RelayGrant } from './relay-client.js';
@@ -1685,7 +1686,7 @@ class Guest {
     const software = (await this.leaseRecord(e, { signal })).capabilities?.software;
     let answer: PermissionAnswer | undefined;
     if (software && typeof software === 'object' && software.cua_driver) {
-      try { answer = await this.channel.exec(e.lease!.vm, [cuaDriver, 'permissions', 'status', '--json'], 30000, { signal }); }
+      try { answer = await this.channel.exec(e.lease!.vm, cuaPermissionStatus(cuaDriver), 30000, { signal }); }
       catch (error) { if (signal?.aborted) throw error; answer = { error: message(error) }; }
     }
     const decision = durableCapture(e.machine!, software, answer);
@@ -1704,7 +1705,7 @@ class Guest {
     await transfer.checked(['/bin/mkdir', '-p', join(e.guestRoot, 'state')], undefined, signal);
     for (let attempt = 1; ; attempt++) {
       try {
-        await transfer.checked([cuaDriver, 'call', 'get_desktop_state', '--json', JSON.stringify({ screenshot_out_file: probe })], 60000, signal);
+        await transfer.checked(cuaDesktopCapture(cuaDriver, probe, false), 60000, signal);
         await transfer.checked([node, '-e', 'require("node:fs").rmSync(process.argv[1], { force: true })', probe], undefined, signal);
         if (attempt > 1) await this.log('capture-ready', undefined, { waitedMs: Date.now() - since, attempts: attempt });
         return;

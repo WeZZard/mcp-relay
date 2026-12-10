@@ -146,6 +146,8 @@ test('probe remains read-only; unknown is not no user activity', async () => {
  // Facts only: the probe recommends nothing, local work included (DC-14).
  assert.equal(Object.hasOwn(unavailable, 'recommendation'), false);
  assert.ok(called.every(argv => !argv.includes('grant') && !argv.includes('get_desktop_state')));
+ // A cua-driver call prints JSON without `--json`, which cua-driver 0.73 refuses; only `permissions status` takes it.
+ assert.deepEqual(called.filter(argv => argv[0] === 'cua-driver'), [['cua-driver', 'permissions', 'status', '--json'], ['cua-driver', 'call', 'get_recording_state', '{}'], ['cua-driver', 'call', 'list_apps', '{}']]);
  const probe = await probeLocal(async argv => {
   const output = argv.includes('permissions') ? JSON.stringify({ screen_recording: true, accessibility: true }) : argv.includes('list_apps') ? '{"apps":[]}' : argv.includes('IOHIDSystem') ? '"HIDIdleTime" = 5000000000' : argv.includes('/dev/console') ? 'root\n' : '{}';
   return { stdout: output, stderr: '', code: 0 };

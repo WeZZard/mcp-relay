@@ -9,13 +9,14 @@ import test from "node:test";
 import { RecordStore } from "@wezzard/relay-driver-remote-runtime";
 import { MAX_OUTPUT_BYTES, MAX_REQUEST_BYTES, interpreterArgv, receive, validateImageEvidence, type DispatchResult, type GuestRequest, type ReceiveOptions } from "../src/guest/receiver.js";
 import { childEnvironment } from './isolation.js';
+import { cuaCall, cuaDesktopCapture, cuaPermissionStatus, rejectsField } from "../src/cua-driver.js";
 
 const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aO/8AAAAASUVORK5CYII=", "base64");
 const success: DispatchResult = { exitStatus: { code: 0, signal: null }, stdout: "done" };
 const sha256 = (text: string): string => createHash("sha256").update(text).digest("hex");
 /** A command as a shell script (DC-26): each argument single-quoted. */
 const sh = (argv: readonly string[]): string => argv.map(arg => `'${arg.replace(/'/g, `'\\''`)}'`).join(" ");
-const DEFAULT_CODE = sh(["cua-driver", "call", "click", "--json", '{"x":10,"y":20}']);
+const DEFAULT_CODE = sh(["cua-driver", "call", "click", '{"x":10,"y":20}']);
 /** A guest request: a shell script given inline unless the patch names a file, with no kind (DC-26). */
 const request = (id: string, patch: Partial<GuestRequest> = {}): GuestRequest => {
   const code = "code" in patch ? patch.code : "remotePath" in patch ? undefined : DEFAULT_CODE;
@@ -462,7 +463,7 @@ test("a dead receiver's lock whose only unrecorded start is a capture is reclaim
   assert.equal((await receive(request("after-capture-and-group"), options)).outcome.kind, "refused");
   // AC-56's shape: the receiver died in its before-capture, the capture unrecorded and no group recorded.
   const capturePath = join(root, "state/snapshots/session-test/.a000001-before-execution-cancelled.png.part");
-  const leftover = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)", "call", "get_desktop_state", "--json", JSON.stringify({ screenshot_out_file: capturePath })], { env: childEnvironment(), detached: true, stdio: "ignore" });
+  const leftover = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)", "call", "get_desktop_state", JSON.stringify({ screenshot_out_file: capturePath })], { env: childEnvironment(), detached: true, stdio: "ignore" });
   const exited = new Promise<void>(done => leftover.on("exit", () => done()));
   t.after(() => { try { process.kill(-leftover.pid!, "SIGKILL"); } catch {} });
   await new Promise(done => setTimeout(done, 200));
@@ -640,6 +641,22 @@ test("descriptor validation rejects malformed, cross-execution and conflicting a
   assert.throws(() => validateImageEvidence(evidence, request(req.executionId, { diagnostic: true })), /invalid image evidence/);
 });
 
+/**
+ * A fake cua-driver CLI modelled on the release named. Both print the tool's
+ * JSON without `--json`. 0.73 refuses `--json` as an unknown option, honours
+ * `max_image_dimension` and reports the symlink-resolved screenshot path;
+ * 0.12 refuses an unknown argument with an `invalid_arguments` answer and exit
+ * status 0. Each call's arguments are appended to `<driver>.calls.jsonl`.
+ */
+async function fakeDriver(driver: string, release: "0.12" | "0.73"): Promise<void> {
+  const calls = JSON.stringify(`${driver}.calls.jsonl`);
+  const answer = release === "0.73"
+    ? `if(process.argv.includes('--json')){console.error("cua-driver call: unknown option '--json'");process.exit(64);}const a=JSON.parse(process.argv[4]);fs.appendFileSync(${calls},JSON.stringify(a)+'\\n');fs.writeFileSync(a.screenshot_out_file,png);console.log(JSON.stringify({screenshot_file_path:fs.realpathSync(a.screenshot_out_file)}));`
+    : `const a=JSON.parse(process.argv[process.argv.length-1]);fs.appendFileSync(${calls},JSON.stringify(a)+'\\n');const extra=Object.keys(a).find(k=>k!=='screenshot_out_file'&&k!=='session');if(extra){console.log(JSON.stringify({code:'invalid_arguments',detail:'unknown field \`'+extra+'\`, expected \`session\` or \`screenshot_out_file\`',tool:'get_desktop_state'}));process.exit(0);}fs.writeFileSync(a.screenshot_out_file,png);console.log(JSON.stringify({screenshot_file_path:a.screenshot_out_file}));`;
+  await writeFile(driver, `#!${process.execPath}\nconst fs=require('node:fs');const png=Buffer.from('${png.toString("base64")}','base64');if(process.argv[2]!=='call'||process.argv[3]!=='get_desktop_state')process.exit(2);${answer}`);
+  await chmod(driver, 0o700);
+}
+
 async function cli(path: string, env: NodeJS.ProcessEnv): Promise<{ stdout: string; stderr: string; code: number | null }> {
   return new Promise((resolveResult, reject) => {
     const child = spawn(process.execPath, ["--import", "tsx", resolve("src/guest/receiver.ts"), path], { cwd: resolve("."), env, stdio: ["ignore", "pipe", "pipe"] });
@@ -653,8 +670,7 @@ async function cli(path: string, env: NodeJS.ProcessEnv): Promise<{ stdout: stri
 test("file-argument CLI emits exactly one framed response and captures through configurable cua CLI", async (t) => {
   const { root } = await setup(t);
   const driver = join(root, "fake-cua");
-  await writeFile(driver, `#!${process.execPath}\nconst fs=require('node:fs'); if(process.argv[2]!=='call'||process.argv[3]!=='get_desktop_state'||process.argv[4]!=='--json')process.exit(2);const args=JSON.parse(process.argv[5]);fs.writeFileSync(args.screenshot_out_file,Buffer.from('${png.toString("base64")}','base64'));console.log(JSON.stringify({screenshot_file_path:args.screenshot_out_file}));`);
-  await chmod(driver, 0o700);
+  await fakeDriver(driver, "0.73");
   const path = join(root, "request.json");
   await writeFile(path, JSON.stringify(request("cli", { code: sh([process.execPath, "-e", "console.log('cli result')"]) })));
   const env = childEnvironment({ RELAY_RUNTIME_ROOT: root, RELAY_CUA_DRIVER: driver });
@@ -666,6 +682,37 @@ test("file-argument CLI emits exactly one framed response and captures through c
   await writeFile(path, "a".repeat(MAX_REQUEST_BYTES + 1));
   const oversized = await cli(path, env);
   assert.equal(JSON.parse(oversized.stdout).outcome.kind, "refused");
+});
+
+test("the receiver captures through cua-driver 0.73 and 0.12, at full size where the driver offers it", async (t) => {
+  for (const release of ["0.73", "0.12"] as const) {
+    const { root } = await setup(t);
+    const driver = join(root, `cua-${release}`);
+    await fakeDriver(driver, release);
+    const path = join(root, "request.json");
+    await writeFile(path, JSON.stringify(request(`cli-${release}`, { code: sh([process.execPath, "-e", "console.log('ran')"]) })));
+    const result = await cli(path, childEnvironment({ RELAY_RUNTIME_ROOT: root, RELAY_CUA_DRIVER: driver }));
+    assert.equal(result.code, 0, result.stderr);
+    const response = JSON.parse(result.stdout);
+    assert.equal(response.outcome.kind, "completed", release);
+    assert.equal(response.imageEvidence.status, "available", release);
+    const calls = (await readFile(`${driver}.calls.jsonl`, "utf8")).trim().split("\n").map(line => JSON.parse(line));
+    const asked = calls.map(call => call.max_image_dimension);
+    assert.deepEqual(asked, release === "0.73" ? [0, 0] : [0, undefined, 0, undefined], `${release} is asked for the full-size capture first`);
+  }
+});
+
+test("cua-driver command lines never pass --json to a call, and a refused field is read from the answer", () => {
+  assert.deepEqual(cuaCall("cua", "list_apps"), ["cua", "call", "list_apps", "{}"]);
+  assert.deepEqual(cuaDesktopCapture("cua", "/o.png", true), ["cua", "call", "get_desktop_state", JSON.stringify({ screenshot_out_file: "/o.png", max_image_dimension: 0 })]);
+  assert.deepEqual(cuaDesktopCapture("cua", "/o.png", false), ["cua", "call", "get_desktop_state", JSON.stringify({ screenshot_out_file: "/o.png" })]);
+  assert.deepEqual(cuaPermissionStatus("cua"), ["cua", "permissions", "status", "--json"]);
+  const refusal = JSON.stringify({ code: "invalid_arguments", detail: "unknown field `max_image_dimension`, expected `session` or `screenshot_out_file`", tool: "get_desktop_state" });
+  assert.equal(rejectsField(refusal, "max_image_dimension"), true);
+  assert.equal(rejectsField(refusal, "session_id"), false);
+  assert.equal(rejectsField(JSON.stringify({ screenshot_file_path: "/o.png" }), "max_image_dimension"), false);
+  assert.equal(rejectsField("not json", "max_image_dimension"), false);
+  assert.equal(rejectsField(undefined, "max_image_dimension"), false);
 });
 
 test("a run on an image without capture software takes no snapshots, owes none and completes (DC-13)", async t => {
