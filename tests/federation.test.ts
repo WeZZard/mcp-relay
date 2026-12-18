@@ -115,7 +115,7 @@ test('relay_probe and relay_acquisition_capabilities answer per instance (DC-76)
 
 test('an image acquisition from a Mac that offers nothing chooses a host, says why, and works through it (DC-77, DC-78)', async t => {
   const f = await lab(t);
-  const acquired = await f.manager.acquire({ task: 'xcode', image: 'macos27', extractions: [], ttlHours: 1 }) as any;
+  const acquired = await f.manager.acquire({ label: 'xcode', image: 'macos27', extractions: [], ttlHours: 1 }) as any;
   assert.deepEqual(acquired.chosen, { instance: 'mac-a', machine_id: 'id-mac-a', reason: 'chose macos27 (virtual, offer on mac-a)' });
   assert.deepEqual(acquired.backend, { endpoint: 'http://127.0.0.1:7001', instance: 'mac-a', machine_id: 'id-mac-a' });
   assert.deepEqual(f.macA.calls.filter(c => c.startsWith('acquire')), ['acquire macos27']);
@@ -136,21 +136,21 @@ test('an image acquisition from a Mac that offers nothing chooses a host, says w
 
 test('a capacity refusal passes to the next instance; an explicit instance pins the acquisition (DC-77)', async t => {
   const f = await lab(t, { refuseA: true });
-  const acquired = await f.manager.acquire({ task: 'busy', image: 'macos26', extractions: [], ttlHours: 1 }) as any;
+  const acquired = await f.manager.acquire({ label: 'busy', image: 'macos26', extractions: [], ttlHours: 1 }) as any;
   assert.equal(acquired.chosen.instance, 'mac-b');
   assert.deepEqual(f.macA.calls.filter(c => c.startsWith('acquire')), ['acquire macos26']);
   assert.equal(f.macB.leases.size, 1);
   await f.manager.release(acquired.guest);
 
-  await assert.rejects(f.manager.acquire({ task: 'pinned', image: 'macos26', instance: 'mac-a', extractions: [], ttlHours: 1 }), /macOS VM limit reached/);
+  await assert.rejects(f.manager.acquire({ label: 'pinned', image: 'macos26', instance: 'mac-a', extractions: [], ttlHours: 1 }), /macOS VM limit reached/);
   assert.equal(f.macB.leases.size, 0);
-  await assert.rejects(f.manager.acquire({ task: 'nowhere', image: 'macos99', extractions: [], ttlHours: 1 }), /Image unavailable: macos99: no machine-service instance offers it.*mac-a: offers macos26, macos27.*mac-c: unreachable/);
-  await assert.rejects(f.manager.acquire({ task: 'durable', machine: 'Build-Mac-1', instance: 'mac-a', extractions: [], ttlHours: 1 }), /a durable machine names its own instance/);
+  await assert.rejects(f.manager.acquire({ label: 'nowhere', image: 'macos99', extractions: [], ttlHours: 1 }), /Image unavailable: macos99: no machine-service instance offers it.*mac-a: offers macos26, macos27.*mac-c: unreachable/);
+  await assert.rejects(f.manager.acquire({ label: 'durable', machine: 'Build-Mac-1', instance: 'mac-a', extractions: [], ttlHours: 1 }), /a durable machine names its own instance/);
 });
 
 test('an acquirable offer comes before one at its limit (FD-7)', async t => {
   const f = await lab(t, { aAcquirable: false });
-  const acquired = await f.manager.acquire({ task: 'order', image: 'macos26', extractions: [], ttlHours: 1 }) as any;
+  const acquired = await f.manager.acquire({ label: 'order', image: 'macos26', extractions: [], ttlHours: 1 }) as any;
   assert.equal(acquired.chosen.instance, 'mac-b');
   assert.equal(f.macA.calls.some(c => c.startsWith('acquire')), false);
   await f.manager.release(acquired.guest);

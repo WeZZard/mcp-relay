@@ -45,7 +45,7 @@ async function fixture(t: test.TestContext, kind: 'linux' | 'macos' = 'linux') {
 }
 
 test('closed console schemas preserve legacy acquisition and reject hidden command/URL/snapshot inputs', () => {
-  for (const vnc of [undefined, false, true]) validateRelayInput({ action: 'acquire', task: 'test', image: 'linux', extractions: [], ...(vnc === undefined ? {} : { vnc }) });
+  for (const vnc of [undefined, false, true]) validateRelayInput({ action: 'acquire', label: 'test', image: 'linux', extractions: [], ...(vnc === undefined ? {} : { vnc }) });
   validateRelayInput({ action: 'console-open', guest: 'test-1', ...opening });
   for (const patch of [{ userRequested: false }, { reason: '' }, { expected: ' ' }, { snapshots: { afterIntervalMs: 0 } }, { url: 'vnc://secret' }, { vm: 'foreign' }, { attempt_id: '../x' }]) assert.throws(() => validateRelayInput({ action: 'console-open', guest: 'test-1', ...opening, ...patch }));
   assert.throws(() => validateRelayInput({ action: 'console-open', ...opening }), 'a console call names its guest (DC-20)');
@@ -61,13 +61,13 @@ test('capabilities are read-only and versioned, preserve independent unavailable
   assert.deepEqual(f.calls, ['capabilities']);
   await assert.rejects(readFile(join(f.manager.root, 'lease.json')), /ENOENT/);
   assert.throws(() => acquisitionCapabilities({ ...capabilities, schemaVersion: 2 }));
-  await assert.rejects(f.manager.acquire({ task: 'test', image: 'macos', extractions: [], vnc: true }), /unavailable/);
+  await assert.rejects(f.manager.acquire({ label: 'test', image: 'macos', extractions: [], vnc: true }), /unavailable/);
   assert.equal(f.calls.includes('acquire'), false);
 });
 
 test('explicit open and cancel preserve owned VM and separate observations, never auto-open', async t => {
   const f = await fixture(t);
-  await f.manager.acquire({ task: 'test', image: 'linux', extractions: [], vnc: true });
+  await f.manager.acquire({ label: 'test', image: 'linux', extractions: [], vnc: true });
   assert.equal((f.acquisitions[0] as any).vnc, true);
   assert.equal(f.calls.includes('open'), false);
   const status = await f.manager.consoleResolve();
@@ -87,7 +87,7 @@ test('explicit open and cancel preserve owned VM and separate observations, neve
 
 test('uncertain opening survives restoration without replay; cancellation recovers it', async t => {
   const f = await fixture(t);
-  await f.manager.acquire({ task: 'test', image: 'linux', extractions: [], vnc: true });
+  await f.manager.acquire({ label: 'test', image: 'linux', extractions: [], vnc: true });
   f.lose();
   await assert.rejects(f.manager.consoleOpen(opening), error => { assert.doesNotMatch(String(error), /password|secret/); return /unknown/.test(String(error)); });
   await f.manager.cleanup('restart');
@@ -102,7 +102,7 @@ test('uncertain opening survives restoration without replay; cancellation recove
 
 test('stale console, replaced lease, expiry and remote-viewer responses refuse opening', async t => {
   const f = await fixture(t);
-  await f.manager.acquire({ task: 'test', image: 'linux', extractions: [], vnc: true });
+  await f.manager.acquire({ label: 'test', image: 'linux', extractions: [], vnc: true });
   await assert.rejects(f.manager.consoleOpen({ ...opening, console_id: 'foreign' }), /identity mismatch/);
   f.setObservation({ viewer_location: 'client-host' });
   await assert.rejects(f.manager.consoleOpen(opening), /service host/);
@@ -116,7 +116,7 @@ test('stale console, replaced lease, expiry and remote-viewer responses refuse o
 
 test('ordinary acquisition omits vnc and works with old backends; unsupported discovery is explicit', async t => {
   const f = await fixture(t); delete f.vm.acquisitionCapabilities;
-  await f.manager.acquire({ task: 'test', image: 'linux', extractions: [] });
+  await f.manager.acquire({ label: 'test', image: 'linux', extractions: [] });
   assert.equal(Object.hasOwn(f.acquisitions[0] as object, 'vnc'), false);
   await assert.rejects(f.manager.acquisitionCapabilities(), /lacks acquisition-capabilities/);
   assert.equal(f.calls.includes('resolve'), false);
@@ -126,7 +126,7 @@ test('ordinary acquisition omits vnc and works with old backends; unsupported di
 
 test('restoring under a different environment refuses before backend or viewer calls', async t => {
   const f = await fixture(t);
-  await f.manager.acquire({ task: 'test', image: 'linux', extractions: [], vnc: true });
+  await f.manager.acquire({ label: 'test', image: 'linux', extractions: [], vnc: true });
   await f.manager.cleanup('restart');
   const count = f.calls.length;
   const other = new RelayManager({ ...f.options, tartHome: join(f.options.stateRoot!, 'other-store') });
@@ -136,7 +136,7 @@ test('restoring under a different environment refuses before backend or viewer c
 
 test('immutable lease replacement refuses console dispatch and leaves ownership retained', async t => {
   const f = await fixture(t);
-  await f.manager.acquire({ task: 'test', image: 'linux', extractions: [], vnc: true });
+  await f.manager.acquire({ label: 'test', image: 'linux', extractions: [], vnc: true });
   f.vm.get = async () => ({ ...f.lease, lease_id: 'replacement', actually_running: true, ttl_hours_remaining: 1 });
   await assert.rejects(f.manager.consoleOpen(opening), /Lease ownership identity mismatch/);
   assert.equal(f.manager.guestStatus().lease_id, 'lease-1');
@@ -145,7 +145,7 @@ test('immutable lease replacement refuses console dispatch and leaves ownership 
 
 test('explicit false preserves the old path and a legacy lease cannot open', async t => {
   const f = await fixture(t); delete f.vm.acquisitionCapabilities;
-  await f.manager.acquire({ task: 'test', image: 'linux', extractions: [], vnc: false });
+  await f.manager.acquire({ label: 'test', image: 'linux', extractions: [], vnc: false });
   assert.equal((f.acquisitions[0] as any).vnc, false);
   delete f.lease.lease_id;
   await assert.rejects(f.manager.consoleResolve(), /Legacy lease/);
@@ -154,7 +154,7 @@ test('explicit false preserves the old path and a legacy lease cannot open', asy
 
 test('cancel before open records a terminal attempt without releasing or replaying', async t => {
   const f = await fixture(t);
-  await f.manager.acquire({ task: 'test', image: 'linux', extractions: [], vnc: true });
+  await f.manager.acquire({ label: 'test', image: 'linux', extractions: [], vnc: true });
   await f.manager.consoleCancel(opening);
   await f.manager.consoleOpen(opening);
   assert.equal(f.calls.includes('open'), false);
@@ -181,7 +181,7 @@ test('checked-in fixtures preserve every report observation through the console 
 
 test('macOS limitations survive acquisition, resolve, open, duplicate open, cancellation and inspection', async t => {
   const f = await fixture(t, 'macos');
-  const acquired = await f.manager.acquire({ task: 'test', image: 'linux', extractions: [], vnc: true });
+  const acquired = await f.manager.acquire({ label: 'test', image: 'linux', extractions: [], vnc: true });
   const check = (v: ReturnType<typeof consoleStatus> | undefined) => {
     assert.ok(v); assert.equal(v.authentication_mechanism, 'human-guest-account-prompt');
     assert.equal(v.authentication, 'unverified'); assert.equal(v.session_binding, 'viewer-selection-unverified');
@@ -199,7 +199,7 @@ test('macOS limitations survive acquisition, resolve, open, duplicate open, canc
 
 test('nested terminal attempt permits a new explicit request while ready console alone does not', async t => {
   const f = await fixture(t);
-  await f.manager.acquire({ task: 'test', image: 'linux', extractions: [], vnc: true });
+  await f.manager.acquire({ label: 'test', image: 'linux', extractions: [], vnc: true });
   await f.manager.consoleOpen(opening);
   await assert.rejects(f.manager.consoleOpen({ ...opening, attempt_id: 'watch-2' }), /active or uncertain/);
   f.setObservation(wire.reports.linux_closed);
@@ -209,7 +209,7 @@ test('nested terminal attempt permits a new explicit request while ready console
 
 test('restart reports revoked acquisition console and never replays or opens another attempt', async t => {
   const f = await fixture(t);
-  await f.manager.acquire({ task: 'test', image: 'linux', extractions: [], vnc: true });
+  await f.manager.acquire({ label: 'test', image: 'linux', extractions: [], vnc: true });
   await f.manager.consoleOpen(opening); await f.manager.cleanup('restart');
   f.lease.console = consoleStatus(wire.reports.linux_revoked); f.setObservation(wire.reports.linux_revoked);
   const restored = new RelayManager(f.options); f.managers.push(restored); await restored.initialize();
@@ -220,7 +220,7 @@ test('restart reports revoked acquisition console and never replays or opens ano
 
 test('controller loss cannot leave a ready observation or cause automatic recovery', async t => {
   const f = await fixture(t);
-  await f.manager.acquire({ task: 'test', image: 'linux', extractions: [], vnc: true });
+  await f.manager.acquire({ label: 'test', image: 'linux', extractions: [], vnc: true });
   f.vm.consoleResolve = async () => { throw new Error('Console unavailable after restart'); };
   await assert.rejects(f.manager.consoleOpen(opening), /restart/);
   assert.equal(f.manager.guestStatus().console?.status, 'unknown'); assert.equal(f.calls.includes('open'), false);

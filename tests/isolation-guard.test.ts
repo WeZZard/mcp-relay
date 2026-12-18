@@ -139,7 +139,7 @@ test('in a test process durable-machine discovery runs only through an injected 
     const manager = relayManagerFromProcess({ sessionId: `discovery-${mode}` }, env);
     t.after(() => manager.cleanup('discovery guard'));
     await assert.rejects(manager.durableOwner('Build-Mac-1'), new RegExp(`MCP_RELAY_ISOLATED=1: .*injected.*real ${mode} discovery`), mode);
-    await assert.rejects(manager.acquire({ machine: 'Build-Mac-1', task: 'discovery-guard', extractions: [], ttlHours: 0.5 } as any), /MCP_RELAY_ISOLATED=1: .*injected/, mode);
+    await assert.rejects(manager.acquire({ machine: 'Build-Mac-1', label: 'discovery-guard', extractions: [], ttlHours: 0.5 } as any), /MCP_RELAY_ISOLATED=1: .*injected/, mode);
   }
   await h.heardNothing();
   // A seam still works: the injected answer is the only one asked.

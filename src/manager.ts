@@ -37,7 +37,7 @@ export interface ExtractionResult extends Extraction {
   facts: FileFact[];
 }
 /** Exactly one of `image`, a VM image, `machine`, a durable machine's name, or `require`, required capabilities (DC-29, DC-97). */
-export interface AcquireInput { task: string; image?: string; machine?: string; require?: CapabilityName[]; isolation?: IsolationMode; extractions: Extraction[]; ttlHours?: number; fullWorkspace?: boolean; env?: string; vnc?: boolean;
+export interface AcquireInput { label?: string; image?: string; machine?: string; require?: CapabilityName[]; isolation?: IsolationMode; extractions: Extraction[]; ttlHours?: number; fullWorkspace?: boolean; env?: string; vnc?: boolean;
   /** The instance an image or require acquisition asks; default an eligible worker chosen by scarcity-aware scoring (DC-77, DC-98). */
   instance?: string }
 /**
@@ -64,7 +64,7 @@ interface BackendBinding { machine_id?: string; endpoint: string; tartHome?: str
 interface Enclosure {
   backend?: BackendBinding;
   /** The VM image, or for a durable machine its name. */
-  purpose: string; task: string; image: string; startedAt: string;
+  purpose: string; label?: string; task?: string; image: string; startedAt: string;
   /** A durable machine's name; absent for a VM (docs/durable-machines.md). */
   machine?: string;
   /** Why a durable machine's runs take snapshots or not, from its cua-driver daemon (DC-32). */
@@ -111,7 +111,7 @@ interface Target {
 export interface GuestStatus {
   /** The guest's name in this session; absent only when the session holds no guest. */
   guest?: string;
-  task?: string; backend?: BackendBinding; vm?: string; lease_id?: string; console?: ConsoleStatus; consoleAttempt?: { console_id: string; attempt_id: string; status: string };
+  label?: string; backend?: BackendBinding; vm?: string; lease_id?: string; console?: ConsoleStatus; consoleAttempt?: { console_id: string; attempt_id: string; status: string };
   purpose?: string; staged?: boolean; lastError?: string; released?: boolean; active: boolean; guestState?: string;
   previousEvidence?: Array<{ path: string; sessionId: string; guestState?: string }>; recordingResetPending?: boolean; expiresAt?: number; output?: string;
   downloads?: ReturnType<DownloadQueue['counts']>;
@@ -227,7 +227,7 @@ function originUnavailable(error: unknown): boolean {
  * rules also lives in the `relay_probe` and `relay_acquire` descriptions,
  * because not every MCP client surfaces server instructions to the model.
  */
-export const instructions = 'This server offers fourteen tools for guests, machines that run the work you choose to run there: VMs from an image, or durable machines, real Macs named with `machine` or selected by capabilities with `require`: relay_search, relay_probe, relay_acquisition_capabilities, relay_acquire, relay_stage, the run tool relay_script, relay_image, relay_extract, relay_finish, relay_release, relay_console_resolve, relay_console_open, relay_console_cancel and relay_status. relay_script runs a shell, JavaScript, TypeScript or Python script, given inline or as a host file; a command is a shell script, and the script drives whatever the image lists, such as cua-driver, Playwright, Xcode/simctl or Chrome DevTools, through their own libraries or command lines. Staging needs only Node.js in the guest, and a run takes before and after snapshots only when the image lists capture software (cua-driver). Evidence is automatic, and a run\'s after-image is returned as pending and downloaded in the background, so call relay_image with the imageId when you need to see it. Acquire one guest for each machine your work needs; several guests may run at once, up to the session\'s limit that relay_status reports. Use `isolation: "exclusive"` for timing-sensitive workloads that require whole-host exclusivity and clean host telemetry. If relay_acquire returns a structured JSON error with `code: "CAPACITY_BUSY"` and `retryable: true`, do not spin in a tight loop: end your turn or schedule a non-blocking wait for `retryAfterSeconds` and retry relay_acquire later; if it returns `code: "CAPABILITY_UNAVAILABLE"` with `retryable: false`, stop and report the missing capability. relay_acquire answers each guest\'s name, `guest`, and every call that acts on a guest names it with `guest`. Calls on different guests run at the same time; calls on one guest keep their order. Work each guest in order: relay_probe, then relay_acquire, then relay_stage, then relay_script, then relay_image or relay_extract as needed, then relay_finish or relay_release; finishing or releasing one guest leaves the others running. Declared extractions land in per-extraction timestamped directories (`extractions/<YYYYMMDDTHHMMSSZ>-<seq>/<relative-path>`) preserving original filenames, relay_extract and relay_finish return each output\'s `destination`, `packagePath` and `extractedAt`, and relay_finish reuses unchanged previously extracted outputs without duplicating them. Always call relay_finish or relay_release explicitly for every guest before you return an answer; ending the session never finishes a guest: it pauses lease renewal and keeps the VMs or, where the relay is set up to, releases them, and the backend\'s own expiry is the last-resort safeguard. A refused, uncertain or nonzero operation keeps the VM so you can diagnose and submit a corrected operation; never replay input whose effect is uncertain. A tool result, an attached image or a verified evidence package, is evidence for a human reviewer, never the review itself. A durable machine is a real Mac on the home network, leased whole for one session: it is not isolated from the home network, and its runs take snapshots only while its cua-driver daemon holds Screen Recording. The relay never targets its own host\'s display and offers no video or spawn API. Every tool\'s text result is capped at 50 KiB / 2000 lines; a larger result is retained whole in a local file the result names.';
+export const instructions = 'This server offers fourteen tools for guests, machines that run the work you choose to run there: VMs from an image, or durable machines, real Macs named with `machine` or selected by capabilities with `require`: relay_search, relay_probe, relay_acquisition_capabilities, relay_acquire, relay_stage, the run tool relay_script, relay_image, relay_extract, relay_finish, relay_release, relay_console_resolve, relay_console_open, relay_console_cancel and relay_status. relay_script runs a shell, JavaScript, TypeScript or Python script, given inline or as a host file; a command is a shell script, and the script drives whatever the image lists, such as cua-driver, Playwright, Xcode/simctl or Chrome DevTools, through their own libraries or command lines. Staging needs only Node.js in the guest, and a run takes before and after snapshots only when the image lists capture software (cua-driver). Evidence is automatic, and a run\'s after-image is returned as pending and downloaded in the background, so call relay_image with the imageId when you need to see it. Acquire one guest for each machine your work needs; several guests may run at once, up to the session\'s limit that relay_status reports. Use `isolation: "exclusive"` when sharing the target host would compromise the correctness of execution results, and `"shared"` otherwise. If relay_acquire returns a structured JSON error with `code: "CAPACITY_BUSY"` and `retryable: true`, do not spin in a tight loop: end your turn or schedule a non-blocking wait for `retryAfterSeconds` and retry relay_acquire later; if it returns `code: "CAPABILITY_UNAVAILABLE"` with `retryable: false`, stop and report the missing capability. relay_acquire answers each guest\'s name, `guest`, and every call that acts on a guest names it with `guest`. Calls on different guests run at the same time; calls on one guest keep their order. Work each guest in order: relay_probe, then relay_acquire, then relay_stage, then relay_script, then relay_image or relay_extract as needed, then relay_finish or relay_release; finishing or releasing one guest leaves the others running. Declared extractions land in per-extraction timestamped directories (`extractions/<YYYYMMDDTHHMMSSZ>-<seq>/<relative-path>`) preserving original filenames, relay_extract and relay_finish return each output\'s `destination`, `packagePath` and `extractedAt`, and relay_finish reuses unchanged previously extracted outputs without duplicating them. Always call relay_finish or relay_release explicitly for every guest before you return an answer; ending the session never finishes a guest: it pauses lease renewal and keeps the VMs or, where the relay is set up to, releases them, and the backend\'s own expiry is the last-resort safeguard. A refused, uncertain or nonzero operation keeps the VM so you can diagnose and submit a corrected operation; never replay input whose effect is uncertain. A tool result, an attached image or a verified evidence package, is evidence for a human reviewer, never the review itself. A durable machine is a real Mac on the home network, leased whole for one session: it is not isolated from the home network, and its runs take snapshots only while its cua-driver daemon holds Screen Recording. The relay never targets its own host\'s display and offers no video or spawn API. Every tool\'s text result is capped at 50 KiB / 2000 lines; a larger result is retained whole in a local file the result names.';
 
 /** relay_release's diagnostic when this session owns no lease. */
 export const NO_OWNED_LEASE = 'This session owns no lease: it holds no guest, so nothing was released. Each server process has its own session identity (a new random one unless MCP_RELAY_SESSION sets it); a lease acquired under another identity is not visible here. Restart the server with that MCP_RELAY_SESSION to reconcile and release it, or let the backend TTL expire it.';
@@ -376,7 +376,8 @@ export class RelayManager {
       if (legacy) {
         if (!guests.some(guest => guest.enclosure?.purpose === legacy.purpose)) {
           const taken = new Set(guests.map(guest => guest.name));
-          const guest = new Guest(this, await this.freeName(TASK.test(legacy.task) ? legacy.task : 'guest', taken), legacy);
+          const legacySlug = legacy.label ?? legacy.task ?? 'guest';
+          const guest = new Guest(this, await this.freeName(TASK.test(legacySlug) ? legacySlug : 'guest', taken), legacy);
           await guest.lock(); await guest.save(); guests.push(guest);
         }
         await jsonFile(join(this.root, 'lease.json'), null);
@@ -504,8 +505,12 @@ export class RelayManager {
         ).length
         : 0
     );
-    if (isolation === 'exclusive' && activeCount > 0) {
-      return { reason: 'SHARED_LEASES_ACTIVE', detail: `${activeCount} shared lease(s) active on host` };
+    const foreignMacos = leases?.isolation_state?.foreign_macos_guests ?? leases?.resources?.foreign_macos_guests ?? 0;
+    if (isolation === 'exclusive' && (activeCount > 0 || foreignMacos > 0)) {
+      return {
+        reason: 'SHARED_LEASES_ACTIVE',
+        detail: activeCount > 0 ? `${activeCount} shared lease(s) active on host` : `${foreignMacos} foreign macOS VM(s) active on host`,
+      };
     }
     if (isolation === 'exclusive' && ciBusy(leases?.telemetry, record)) {
       return { reason: 'CI_RUNNER_BUSY', detail: 'CI runner is busy on host' };
@@ -854,7 +859,8 @@ export class RelayManager {
       // The host names the guest's network; the agent cannot (DC-17).
       const network = this.options.guestNetwork ?? guestNetwork();
       if (!(GUEST_NETWORKS as readonly string[]).includes(network)) throw new Error(`guestNetwork must be nat or internet, not ${JSON.stringify(network)}`);
-      if (typeof input.task !== 'string' || !TASK.test(input.task)) throw new Error('task must be a lowercase slug (1–36 chars)');
+      const label = input.label ?? 'guest';
+      if (typeof label !== 'string' || !TASK.test(label)) throw new Error('label must be a lowercase slug (1–36 chars)');
       const selectors = [input.image !== undefined, input.machine !== undefined, input.require !== undefined].filter(Boolean).length;
       if (selectors !== 1) throw new Error('relay_acquire takes exactly one of image (a VM image), machine (a durable machine\'s name), or require (required capabilities)');
       if (input.machine !== undefined && (typeof input.machine !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(input.machine))) throw new Error('machine must be a durable machine\'s name, as machctl list shows it');
@@ -875,7 +881,7 @@ export class RelayManager {
       if (!Number.isFinite(ttlHours) || ttlHours < 0.1 || ttlHours > 720) throw new Error('ttlHours must be 0.1–720');
       if (input.vnc !== undefined && typeof input.vnc !== 'boolean') throw new Error('vnc must be boolean');
       if (this.guests.size >= this.maxGuests) throw new Error(`This session already holds ${this.guests.size} guest${this.guests.size === 1 ? '' : 's'}, the most MCP_RELAY_MAX_GUESTS allows (${this.maxGuests}): ${this.held()}. Finish or release one of them before acquiring another; nothing was acquired.`);
-      const guest = new Guest(this, await this.freeName(input.task));
+      const guest = new Guest(this, await this.freeName(label));
       this.guests.set(guest.name, guest);
       return { guest, network };
     });
@@ -1166,7 +1172,7 @@ class Guest {
   }
   status(): GuestStatus {
     const e = this.enclosure;
-    return e ? { guest: this.name, task: e.task, backend: e.backend, vm: e.lease?.vm, lease_id: e.lease?.lease_id, console: e.consoleObservation, consoleAttempt: e.consoleAttempt, purpose: e.purpose, staged: e.staged, lastError: e.lastError ?? e.failed, released: e.released, active: e.active ?? false, guestState: e.guestState ?? 'unknown', previousEvidence: e.previousEvidence, recordingResetPending: !!e.pendingReset, expiresAt: e.expiresAt ?? e.lease?.ttl_expires_at, output: e.hostRoot, downloads: this.downloads.counts(), ...(e.lease?.link ? { link: e.lease.link } : {}), ...(e.lease?.link_reason ? { linkReason: e.lease.link_reason } : {}) } : { guest: this.name, active: false };
+    return e ? { guest: this.name, label: e.label ?? e.task ?? 'guest', backend: e.backend, vm: e.lease?.vm, lease_id: e.lease?.lease_id, console: e.consoleObservation, consoleAttempt: e.consoleAttempt, purpose: e.purpose, staged: e.staged, lastError: e.lastError ?? e.failed, released: e.released, active: e.active ?? false, guestState: e.guestState ?? 'unknown', previousEvidence: e.previousEvidence, recordingResetPending: !!e.pendingReset, expiresAt: e.expiresAt ?? e.lease?.ttl_expires_at, output: e.hostRoot, downloads: this.downloads.counts(), ...(e.lease?.link ? { link: e.lease.link } : {}), ...(e.lease?.link_reason ? { linkReason: e.lease.link_reason } : {}) } : { guest: this.name, active: false };
   }
   private async reconcile() {
     const e = this.enclosure; if (!e) return;
@@ -1394,7 +1400,8 @@ class Guest {
       await this.lock();
     } catch (error) { await this.m.forget(this); throw error; }
 
-    const purpose = `relay-${input.task}-${randomUUID().slice(0, 8)}`;
+    const label = input.label ?? 'guest';
+    const purpose = `relay-${label}-${randomUUID().slice(0, 8)}`;
     const startedAt = new Date().toISOString();
     const stamp = startedAt.slice(0, 19).replace(/[T:]/g, '-') + '-Z';
     const environment = this.m.environment;
@@ -1420,7 +1427,7 @@ class Guest {
     const e: Enclosure = this.enclosure = {
       backend: first.binding,
       purpose,
-      task: input.task,
+      label,
       image: initialSubject,
       ...(first.kind === 'durable' ? { machine: first.machineName } : {}),
       isolation: effectiveIsolation,

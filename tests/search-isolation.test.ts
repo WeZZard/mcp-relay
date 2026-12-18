@@ -75,7 +75,7 @@ test('initialized active lease and scheduled heartbeat survive search and diagno
   });
   t.mock.timers.enable({ apis: ['setInterval'] });
   await manager.initialize();
-  await manager.acquire({ task: 'search-active', image: 'ubuntu2404', extractions: [], ttlHours: 2 });
+  await manager.acquire({ label: 'search-active', image: 'ubuntu2404', extractions: [], ttlHours: 2 });
   // Public equality alone would miss replacing the active timer or owner lock.
   const session = manager as unknown as { loaded: boolean; ownerLock: unknown; guests: Map<string, { enclosure: unknown; timer: unknown; ownerLock: unknown; heartbeating: boolean }> };
   const internals = { get initialized() { return session.loaded; }, get ownerLock() { return session.ownerLock; }, guest: session.guests.get('search-active-1')!,

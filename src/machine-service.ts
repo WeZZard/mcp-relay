@@ -52,11 +52,16 @@ export interface HostResourcesSnapshot {
   reserved_cpus: number;
   reserved_memory_mb: number;
   reserved_memory_gib: number;
+  macos_running?: number;
+  macos_limit?: number;
+  host_macos_guests?: number | null;
+  foreign_macos_guests?: number;
 }
 export interface HostIsolationState {
   mode: "idle" | "shared" | "exclusive";
   exclusive_lease_id: string | null;
   shared_lease_count: number;
+  foreign_macos_guests?: number;
 }
 export interface HostTelemetrySnapshot {
   cpu_busy_pct: number | null;

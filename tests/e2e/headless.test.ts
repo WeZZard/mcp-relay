@@ -122,7 +122,7 @@ test('refusal: an invalid relay call is an error result from the strict contract
 test('lifecycle: acquire, stage, run one shell script and one inline JavaScript script, finish; the verified package and the artifact land in the project and the lease is released', { skip, timeout: 600_000 }, async t => {
   const f = await fixture(t);
   const steps: Array<[string, unknown]> = [
-    ['relay_acquire', { task: 'e2e-exec', image: 'ubuntu2404', extractions: [{ path: 'artifact.txt', name: 'artifact' }] }],
+    ['relay_acquire', { label: 'e2e-exec', image: 'ubuntu2404', extractions: [{ path: 'artifact.txt', name: 'artifact' }] }],
     // relay_acquire names the guest after its task and a counter (DC-20).
     ['relay_stage', { guest: 'e2e-exec-1', nodePath: f.info.node, cuaDriver: f.info.driver }],
     ['relay_script', { guest: 'e2e-exec-1', reason: 'End-to-end fixture run; no real desktop is touched', language: 'shell', inline: true, code: "printf 'headless package' > artifact.txt", step: { id: 'write', title: 'Write the artifact', expected: 'artifact.txt exists in the workspace', inputMode: 'ordinary' }, snapshots: { afterIntervalMs: 0 } }],
@@ -154,7 +154,7 @@ test('lifecycle: acquire, stage, run one shell script and one inline JavaScript 
 
 test('abandoned lease: a session that acquires and stops without finishing keeps its VM; renewal pauses and the lease waits for an explicit release or the service TTL', { skip, timeout: 600_000 }, async t => {
   const f = await fixture(t);
-  const prompt = `This is a cleanup test. Make exactly one relay_acquire tool call with the arguments ${stepJson({ task: 'e2e-abandon', image: 'ubuntu2404', extractions: [] })}. Then reply with the single word DONE. Do not call finish, release or any other tool: the test is checking what happens when a session ends with a lease still held.`;
+  const prompt = `This is a cleanup test. Make exactly one relay_acquire tool call with the arguments ${stepJson({ label: 'e2e-abandon', image: 'ubuntu2404', extractions: [] })}. Then reply with the single word DONE. Do not call finish, release or any other tool: the test is checking what happens when a session ends with a lease still held.`;
   const run = await claude(f, prompt, 4);
   assert.equal(run.code, 0, run.stderr);
   assert.deepEqual(run.toolUses.map(u => u.name), [tool('relay_acquire')], JSON.stringify(run.toolUses));

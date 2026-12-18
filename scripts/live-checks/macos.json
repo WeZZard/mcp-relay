@@ -6,7 +6,7 @@
  {
   "tool": "relay_acquire",
   "args": {
-   "task": "live-check-macos",
+   "label": "live-check-macos",
    "image": "macos26",
    "extractions": []
   },

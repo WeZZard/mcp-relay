@@ -62,7 +62,7 @@ const localBin = fileURLToPath(new URL('../node_modules/.bin', import.meta.url))
 const reason = 'Exercise isolated protocol fixtures, never the real desktop';
 /** The guest every fixture's first acquisition names: its task and the counter 1 (DC-20). */
 const G = 'manager-test-1';
-const acquireInput = (patch: Partial<AcquireInput> = {}): AcquireInput => ({ image: 'ubuntu2404', task: 'manager-test', extractions: [], ...patch });
+const acquireInput = (patch: Partial<AcquireInput> = {}): AcquireInput => ({ image: 'ubuntu2404', label: 'manager-test', extractions: [], ...patch });
 /** A command as a shell script (DC-26): each argument single-quoted. */
 const sh = (argv: readonly string[]): string => argv.map(arg => `'${arg.replace(/'/g, `'\\''`)}'`).join(' ');
 const operation = (id: string, patch: Partial<RunInput> = {}): RunInput => ({ because: reason, language: 'shell', inline: true, code: sh([process.execPath, '-e', 'console.log("test output")']), step: { id, title: id, expected: 'Fixture command completes', inputMode: 'ordinary' }, snapshots: { afterIntervalMs: 0 }, ...patch });
@@ -328,7 +328,7 @@ test('single relay tool: real HTTP/receiver acquire → stage → exec/script/co
   };
   const why = (action: string) => `${reason}: single-tool ${action}`;
   const declarations = [{ name: 'artifact', path: 'artifact.txt' }];
-  const acquired = await execute({ action: 'acquire', task: 'manager-test', image: 'ubuntu2404', extractions: declarations, ttlHours: 0.5 });
+  const acquired = await execute({ action: 'acquire', label: 'manager-test', image: 'ubuntu2404', extractions: declarations, ttlHours: 0.5 });
   const hostRoot = f.manager.guestStatus().output!;
   assert.deepEqual(acquired.declarations, declarations);
   assert.equal(acquired.vm, f.manager.guestStatus().vm);
@@ -408,7 +408,7 @@ test('the shipped MCP server stages its shipped receiver and completes a full HT
       }
       return relayJson(result.content[0].text);
     };
-    const acquired = await invoke({ action: 'acquire', task: 'manager-test', image: 'ubuntu2404', extractions: [{ name: 'artifact', path: 'artifact.txt' }] });
+    const acquired = await invoke({ action: 'acquire', label: 'manager-test', image: 'ubuntu2404', extractions: [{ name: 'artifact', path: 'artifact.txt' }] });
     await invoke({ action: 'stage', guest: G, nodePath: process.execPath, cuaDriver: f.driver });
     const result = await invoke({ action: 'run', guest: G, reason, language: 'shell', inline: true, code: sh([process.execPath, '-e', "require('fs').writeFileSync('artifact.txt','compiled package')"]), step: { id: 'compiled', title: 'Compiled package', expected: 'Declared artifact written', inputMode: 'ordinary' }, snapshots: { afterIntervalMs: 0 } });
     assert.equal(result.outcome.kind, 'completed');
@@ -438,7 +438,7 @@ test('production tool boundary: saved source images, bounded recovery and one co
     assert.equal(response.content.filter(c => c.type === 'image').length, status === 'attached' ? 1 : 0);
     return details;
   };
-  const acquired = (await invoke({ action: 'acquire', task: 'manager-test', image: 'ubuntu2404', extractions: [{ name: 'consumer', path: 'consumer' }] })).details as any;
+  const acquired = (await invoke({ action: 'acquire', label: 'manager-test', image: 'ubuntu2404', extractions: [{ name: 'consumer', path: 'consumer' }] })).details as any;
   await invoke({ action: 'stage', guest: G, cuaDriver: f.driver, nodePath: process.execPath });
   const run = (id: string, code = 'console.log("fixture input")', snapshots: RunInput['snapshots'] = { afterIntervalMs: 0 }) => invoke({
     action: 'run', guest: G, reason, language: 'shell', inline: true, code: sh([process.execPath, '-e', code]), step: operation(id).step, snapshots,
@@ -510,7 +510,7 @@ test('production tool boundary: saved source images, bounded recovery and one co
 test('single relay tool: acquire → release records structured lifecycle and cleans durable ownership', async t => {
   const f = await fixture(t), tool = createRelayTool(() => f.manager);
   const ctx = {} as ExtensionContext, signal = new AbortController().signal;
-  await tool.execute('acquire-release', { action: 'acquire', task: 'manager-test', image: 'ubuntu2404', extractions: [] }, signal, undefined, ctx);
+  await tool.execute('acquire-release', { action: 'acquire', label: 'manager-test', image: 'ubuntu2404', extractions: [] }, signal, undefined, ctx);
   const hostRoot = f.manager.guestStatus().output!;
   const result = await tool.execute('release', { action: 'release', guest: G }, signal, undefined, ctx);
   assert.deepEqual(result.details, { guest: G, active: false, released: true });
@@ -528,15 +528,15 @@ test('single relay tool: unknown actions and cross-action fields reject before g
   const tool = createRelayTool(() => { getterCalls++; return f.manager; });
   const invalid = [
     { action: 'unknown', reason },
-    { action: 'relay_acquire', reason, task: 'manager-test', image: 'ubuntu2404', extractions: [] },
-    { action: 'acquire', reason, task: 'manager-test', image: 'ubuntu2404', extractions: [], names: ['artifact'] },
+    { action: 'relay_acquire', reason, label: 'manager-test', image: 'ubuntu2404', extractions: [] },
+    { action: 'acquire', reason, label: 'manager-test', image: 'ubuntu2404', extractions: [], names: ['artifact'] },
     { action: 'stage', guest: G, reason, argv: [process.execPath, '-e', 'process.exit(0)'] },
     { action: 'run', guest: G, reason, kind: 'exec', language: 'shell', inline: true, code: 'exit 0', step: operation('invalid').step, snapshots: { afterIntervalMs: 0 } },
     { action: 'run', guest: G, reason, argv: [process.execPath, '-e', 'process.exit(0)'], step: operation('invalid').step, snapshots: { afterIntervalMs: 0 } },
     { action: 'extract', guest: G, reason, names: [], image: 'ubuntu2404' },
     { action: 'finish', guest: G, reason, names: [] },
-    { action: 'release', guest: G, reason, task: 'manager-test' },
-    { action: 'acquire', because: reason, task: 'manager-test', image: 'ubuntu2404', extractions: [] },
+    { action: 'release', guest: G, reason, label: 'manager-test' },
+    { action: 'acquire', because: reason, label: 'manager-test', image: 'ubuntu2404', extractions: [] },
   ];
   for (const args of invalid) {
     await assert.rejects(tool.execute('invalid', args as never, undefined, undefined, {} as ExtensionContext), /Invalid relay input/);

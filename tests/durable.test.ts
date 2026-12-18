@@ -123,7 +123,7 @@ test('a byte pull is abandoned only when no byte arrives for its timeout', async
 });
 
 test('relay_acquire takes exactly one of image and machine', () => {
-  const base = { action: 'acquire', guest: undefined, task: 'durable', extractions: [] };
+  const base = { action: 'acquire', guest: undefined, label: 'durable', extractions: [] };
   delete (base as { guest?: unknown }).guest;
   validateRelayInput({ ...base, machine: 'Build-Mac-1' });
   validateRelayInput({ ...base, image: 'macos26' });
@@ -355,7 +355,7 @@ async function fixture(t: TestContext, patch: Partial<ManagerSettings> = {}) {
   const options: ManagerOptions = { sessionId: randomUUID(), stateRoot: join(root, 'state'), tartHome: join(root, 'tart'), tartPath: join(root, 'no-tart'), outputRoot: join(root, 'packages'), registry: new Registry(registryPath), vm: virtualOnly(), runtimeBundle: bundle, heartbeatMs: 60000, captureReadyWaitMs: 1000, captureReadyRetryMs: 50, discovery: 'consul', consulFetch: async () => [{ Node: { Node: 'fixture' }, Service: { Address: '127.0.0.1', Port: Number(new URL(service.origin).port), Meta: { instance: service.name, ...(service.machineId ? { machine_id: service.machineId } : {}) } } }], ...patch };
   const manager = new RelayManager(options);
   t.after(async () => { await manager.release().catch(() => {}); await manager.cleanup('test teardown'); await service.close(); await rm(root, { recursive: true, force: true }); });
-  const acquire = (patch: Partial<AcquireInput> = {}) => manager.acquire({ machine: MACHINE, task: 'durable', extractions: [{ name: 'artifact', path: 'artifact.txt' }], ttlHours: 0.5, ...patch });
+  const acquire = (patch: Partial<AcquireInput> = {}) => manager.acquire({ machine: MACHINE, label: 'durable', extractions: [{ name: 'artifact', path: 'artifact.txt' }], ttlHours: 0.5, ...patch });
   const stage = () => manager.stage({ cuaDriver: driver, nodePath: process.execPath });
   return { root, origin, service, manager, acquire, stage, setPermissions, registryPath };
 }

@@ -6,7 +6,7 @@
  {
   "tool": "relay_acquire",
   "args": {
-   "task": "live-check-ubuntu",
+   "label": "live-check-ubuntu",
    "image": "ubuntu2404",
    "extractions": []
   },

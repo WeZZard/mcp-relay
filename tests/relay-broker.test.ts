@@ -301,7 +301,7 @@ test('a relay run stages, runs and finishes through the broker, and its evidence
   let guestRoot: string | undefined;
   t.after(async () => { await manager.release().catch(() => {}); await manager.cleanup('test teardown').catch(() => {}); if (guestRoot) await rm(guestRoot, { recursive: true, force: true }); });
 
-  const acquired = await manager.acquire({ image: 'ubuntu2404', task: 'relay-broker', extractions: [] }) as { guest: string; guestRoot: string; link?: string };
+  const acquired = await manager.acquire({ image: 'ubuntu2404', label: 'relay-broker', extractions: [] }) as { guest: string; guestRoot: string; link?: string };
   guestRoot = acquired.guestRoot;
   assert.equal(manager.guestStatus().link, 'relay', 'the guest status reports the link');
   await manager.stage({ cuaDriver: join(l.root, 'no-cua-driver'), nodePath: process.execPath });

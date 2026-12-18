@@ -153,7 +153,7 @@ test('invalid input is refused by the strict contract before any manager exists;
   const removed: any = await client.callTool({ name: 'relay_command', arguments: { guest: 'g-1', argv: ['true'] } });
   assert.equal(removed.isError, true); assert.match(removed.content[0].text, /Unknown tool: relay_command/, 'relay_command is gone (DC-26)');
   // relay_acquire takes no network from the agent (DC-17).
-  for (const [name, args] of [['relay_probe', { reason: 'no' }], ['relay_script', {}], ['relay_script', { guest: 'g-1', language: 'javascript', inline: true, code: '1', diagnostic: true }], ['relay_script', { guest: 'g-1', language: 'python', inline: true }], ['relay_script', { guest: 'g-1', language: 'python', inline: false, code: 'print(1)' }], ['relay_acquire', {}], ['relay_acquire', { task: 'net', image: 'ubuntu2404', extractions: [], network: 'internet' }]] as const) {
+  for (const [name, args] of [['relay_probe', { reason: 'no' }], ['relay_script', {}], ['relay_script', { guest: 'g-1', language: 'javascript', inline: true, code: '1', diagnostic: true }], ['relay_script', { guest: 'g-1', language: 'python', inline: true }], ['relay_script', { guest: 'g-1', language: 'python', inline: false, code: 'print(1)' }], ['relay_acquire', {}], ['relay_acquire', { label: 'net', image: 'ubuntu2404', extractions: [], network: 'internet' }]] as const) {
     const result: any = await client.callTool({ name, arguments: args });
     assert.equal(result.isError, true, `${name} ${JSON.stringify(args)}`);
     assert.match(result.content[0].text, /Invalid relay input/);

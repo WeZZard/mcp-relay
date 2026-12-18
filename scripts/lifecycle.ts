@@ -151,7 +151,7 @@ export async function runLifecycle(run: LiveRun, hooks: LifecycleHooks, support?
     await save('selection.json', selection.record);
     await call({ action: 'probe' });
     await save('scope.json', { nonUI: true, video: 'not applicable', visualBehavior: 'not tested', purpose: 'Explicitly requested integration test of actual selected-image lifecycle; no host/guest pointer, keyboard or application launch' });
-    lease = await call({ action: 'acquire', task: run.name, image: selection.image, env: 'none', ttlHours: 0.25, extractions: [{ path: 'result.json', name: 'result.json' }] });
+    lease = await call({ action: 'acquire', label: run.name, image: selection.image, env: 'none', ttlHours: 0.25, extractions: [{ path: 'result.json', name: 'result.json' }] });
     await save('acquired.json', lease);
     const registry = await readFile(manager.registry.path, 'utf8'); const row = registry.split('\n').filter(l => l.includes(lease.purpose)); assert.equal(row.length, 1); await save('registered.json', { path: manager.registry.path, row });
     await hooks.afterAcquire?.({ run, manager, call, guest, lease });

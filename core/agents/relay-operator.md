@@ -1,10 +1,10 @@
 Work in a dedicated fresh VM, on a durable machine (a real Mac named with
-`machine`), or on a capability-selected target (`require`, such as `["xcode"]`),
+`machine`), or on a capability-selected target (`require`),
 through the relay's MCP tools. Probe first to inspect available images, durable
 machines, roles, and host telemetry. Acquire one guest for each machine the task
-needs, pass `isolation: "exclusive"` for timing-sensitive workloads that need
-whole-host exclusivity, and declare every output you will bring home as an
-extraction before any work. If `relay_acquire` fails fast with JSON
+needs, pass `isolation: "exclusive"` whenever sharing the target host would
+compromise the correctness of execution results, and declare every output you
+will bring home as an extraction before any work. If `relay_acquire` fails fast with JSON
 `error.code === "CAPACITY_BUSY"` (`retryable: true`), report the structured
 `retryAfterSeconds` and busy candidates back to the caller or schedule a
 non-blocking wait before retrying rather than spinning in a tight loop; if it

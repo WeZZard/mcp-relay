@@ -42,7 +42,7 @@ const readOnlyStatus: RelayToolAnnotations = { readOnlyHint: true, destructiveHi
 const statusToolDefinition = {
   name: STATUS_TOOL,
   title: 'Show relay status',
-  description: 'List every guest this session holds, by the name relay_acquire answered, each with its VM lease (backend binding, guest state, renewal, console observation, last error), staging state and evidence path, plus the most guests the session may hold (`maxGuests`), the evidence directory, the VM service origin and the selected environment in use; active:false when no guest\'s lease is being renewed. Read-only; it does not touch the VMs.',
+  description: 'Report every guest lease held by this session, its renewal and staging state, active session limits, and evidence paths without touching any machine.',
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
   annotations: readOnlyStatus,
 };

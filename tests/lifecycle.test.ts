@@ -142,7 +142,7 @@ async function fixture(t: TestContext) {
 
 /** Resolves with the exit, or with undefined when the process is still alive after `ms`. */
 const exitWithin = (relay: Relay, ms: number) => Promise.race([relay.exited, sleep(ms).then(() => undefined)]);
-const acquireArgs = { task: 'lifecycle', image: 'ubuntu2404', extractions: [] };
+const acquireArgs = { label: 'lifecycle', image: 'ubuntu2404', extractions: [] };
 
 test('R1: the server exits when its client closes stdin after a call that took the owner lock', { timeout: 30000 }, async t => {
   const f = await fixture(t);

@@ -44,7 +44,6 @@ const ALL_CAPABILITIES = [
   'cua-driver',
   'claude-code',
   'codex',
-  'ci-idle',
 ] as const;
 
 interface OfferSpec {
@@ -90,6 +89,7 @@ interface FleetNodeOptions {
   imagesFail503?: boolean;
   telemetry?: Partial<TelemetryState>;
   maxMacosRunning?: number;
+  foreignMacosGuests?: number;
   onAcquire?: (body: Record<string, unknown>) => Promise<void> | void;
   root: string;
 }
@@ -107,6 +107,7 @@ function createFleetNode(options: FleetNodeOptions) {
     durable: options.durable,
     durableLease: undefined as DurableLeaseRecord | undefined,
     imagesFail503: options.imagesFail503 ?? false,
+    foreignMacosGuests: options.foreignMacosGuests ?? 0,
     telemetry: {
       cpu_busy_pct: options.telemetry?.cpu_busy_pct ?? 5,
       ci_runner_busy: options.telemetry?.ci_runner_busy ?? false,
@@ -148,6 +149,7 @@ function createFleetNode(options: FleetNodeOptions) {
       capabilities: {
         schema_version: 1,
         software: state.durable.software,
+        ci_runner: { present: true, busy: state.telemetry.ci_runner_busy, name: 'runner' },
         permissions: {
           screen_recording: 'denied',
           accessibility: 'denied',
@@ -172,7 +174,9 @@ function createFleetNode(options: FleetNodeOptions) {
       mode,
       exclusive: Boolean(exclusiveLeaseId),
       exclusive_lease_id: exclusiveLeaseId,
+      shared_lease_count: exclusiveLeaseId ? 0 : activeCount,
       shared_count: exclusiveLeaseId ? 0 : activeCount,
+      foreign_macos_guests: state.foreignMacosGuests,
       active_purposes: activePurposes,
     };
   };
@@ -239,8 +243,17 @@ function createFleetNode(options: FleetNodeOptions) {
         machines: buildMachinesMap(),
         offers: buildOffers(),
         resources: {
-          cpu_cores: 10,
+          logical_cpus: 10,
           memory_mb: 65536,
+          memory_gib: 64,
+          reserved_cpus: 0,
+          reserved_memory_mb: 0,
+          reserved_memory_gib: 0,
+          macos_running: [...virtualLeases.values()].length,
+          macos_limit: maxMacosRunning,
+          host_macos_guests: [...virtualLeases.values()].length + state.foreignMacosGuests,
+          foreign_macos_guests: state.foreignMacosGuests,
+          cpu_cores: 10,
           max_macos_running: maxMacosRunning,
           active_leases: activeCount,
         },
@@ -518,7 +531,10 @@ interface FleetSetupOptions {
   macCImagesFail503?: boolean;
   macBOnAcquire?: (body: Record<string, unknown>) => Promise<void> | void;
   macATelemetry?: Partial<TelemetryState>;
+  macBTelemetry?: Partial<TelemetryState>;
+  macAForeignMacosGuests?: number;
   singleWorkerMode?: boolean;
+  singleDurableMode?: boolean;
 }
 
 async function createFleetFixture(t: TestContext, options: FleetSetupOptions = {}) {
@@ -548,6 +564,7 @@ async function createFleetFixture(t: TestContext, options: FleetSetupOptions = {
     name: 'mac-a',
     role: 'worker',
     telemetry: options.macATelemetry,
+    foreignMacosGuests: options.macAForeignMacosGuests,
     offers: [
       { image: 'macos26', kind: 'macos', software: { xcode: '26.2', simctl: '26.2', cua_driver: '0.19.3' } },
       { image: 'ubuntu2404', kind: 'linux', software: { cua_driver: '0.19.3' } },
@@ -560,6 +577,7 @@ async function createFleetFixture(t: TestContext, options: FleetSetupOptions = {
     machine_id: 'id-mac-b',
     name: 'mac-b',
     role: 'worker',
+    telemetry: options.macBTelemetry,
     durable: { name: 'mac-b', software: { xcode: '26.2', simctl: '26.2', cua_driver: '0.19.3' } },
     onAcquire: options.macBOnAcquire,
   });
@@ -574,7 +592,11 @@ async function createFleetFixture(t: TestContext, options: FleetSetupOptions = {
     imagesFail503: options.macCImagesFail503,
   });
 
-  const activeNodes = options.singleWorkerMode ? [macControl, macA] : [macControl, macA, macB, macC];
+  const activeNodes = options.singleDurableMode
+    ? [macControl, macB]
+    : options.singleWorkerMode
+      ? [macControl, macA]
+      : [macControl, macA, macB, macC];
   const backends = new Map(activeNodes.map(node => [node.backend.baseUrl, node.backend]));
   const advertised = (name: string, machine_id: string, port: number): Advertised => ({
     name,
@@ -639,7 +661,7 @@ test('schema and input validation: toolInputSchema("acquire") and validateRelayI
     assert.ok(!(combinator in schema), `toolInputSchema('acquire') must not expose root ${combinator}`);
   }
   const properties = schema.properties as Record<string, any>;
-  for (const key of ['require', 'isolation', 'image', 'machine', 'instance', 'vnc', 'task', 'extractions']) {
+  for (const key of ['require', 'isolation', 'image', 'machine', 'instance', 'vnc', 'label', 'extractions']) {
     assert.ok(key in properties, `acquire schema must include property ${key}`);
   }
 
@@ -654,37 +676,39 @@ test('schema and input validation: toolInputSchema("acquire") and validateRelayI
   assert.ok('require' in (toolSchema.properties as object));
   assert.ok('isolation' in (toolSchema.properties as object));
   assert.deepEqual(
-    relayToolInput('relay_acquire', { task: 'ios', require: ['xcode', 'simctl'], isolation: 'exclusive', extractions: [] }),
-    { action: 'acquire', task: 'ios', require: ['xcode', 'simctl'], isolation: 'exclusive', extractions: [] },
+    relayToolInput('relay_acquire', { label: 'ios', require: ['xcode', 'simctl'], isolation: 'exclusive', extractions: [] }),
+    { action: 'acquire', label: 'ios', require: ['xcode', 'simctl'], isolation: 'exclusive', extractions: [] },
   );
 
   const validInputs: unknown[] = [
-    { action: 'acquire', task: 'ios', require: ['xcode'], isolation: 'exclusive', extractions: [] },
-    { action: 'acquire', task: 'ios', require: ['xcode', 'simctl'], instance: 'mac-b', extractions: [] },
-    { action: 'acquire', task: 'vm', image: 'macos26', isolation: 'exclusive', extractions: [] },
-    { action: 'acquire', task: 'mac', machine: 'mac-b', isolation: 'exclusive', extractions: [] },
-    { action: 'acquire', task: 'ios-shared', require: ['xcode'], isolation: 'shared', extractions: [] },
-    { action: 'acquire', task: 'vm-shared', image: 'ubuntu2404', isolation: 'shared', extractions: [] },
-    { action: 'acquire', task: 'mac-shared', machine: 'mac-b', isolation: 'shared', extractions: [] },
-    { action: 'acquire', task: 'all-caps', require: [...ALL_CAPABILITIES], extractions: [] },
+    { action: 'acquire', require: ['xcode'], extractions: [] },
+    { action: 'acquire', label: 'ios', require: ['xcode'], isolation: 'exclusive', extractions: [] },
+    { action: 'acquire', label: 'ios', require: ['xcode', 'simctl'], instance: 'mac-b', extractions: [] },
+    { action: 'acquire', label: 'vm', image: 'macos26', isolation: 'exclusive', extractions: [] },
+    { action: 'acquire', label: 'mac', machine: 'mac-b', isolation: 'exclusive', extractions: [] },
+    { action: 'acquire', label: 'ios-shared', require: ['xcode'], isolation: 'shared', extractions: [] },
+    { action: 'acquire', label: 'vm-shared', image: 'ubuntu2404', isolation: 'shared', extractions: [] },
+    { action: 'acquire', label: 'mac-shared', machine: 'mac-b', isolation: 'shared', extractions: [] },
+    { action: 'acquire', label: 'all-caps', require: [...ALL_CAPABILITIES], extractions: [] },
   ];
   for (const valid of validInputs) {
     assert.doesNotThrow(() => validateRelayInput(valid), JSON.stringify(valid));
   }
 
   const invalidInputs: unknown[] = [
-    { action: 'acquire', task: 'none', extractions: [] },
-    { action: 'acquire', task: 'pair-ir', image: 'macos26', require: ['xcode'], extractions: [] },
-    { action: 'acquire', task: 'pair-mr', machine: 'mac-b', require: ['xcode'], extractions: [] },
-    { action: 'acquire', task: 'pair-im', image: 'macos26', machine: 'mac-b', extractions: [] },
-    { action: 'acquire', task: 'triple', image: 'macos26', machine: 'mac-b', require: ['xcode'], extractions: [] },
-    { action: 'acquire', task: 'empty-req', require: [], extractions: [] },
-    { action: 'acquire', task: 'unknown-cap', require: ['simulator'], extractions: [] },
-    { action: 'acquire', task: 'bad-iso', image: 'macos26', isolation: 'dedicated', extractions: [] },
-    { action: 'acquire', task: 'bad-iso-req', require: ['xcode'], isolation: 'dedicated', extractions: [] },
-    { action: 'acquire', task: 'machine-instance', machine: 'mac-b', instance: 'mac-b', extractions: [] },
-    { action: 'acquire', task: 'require-vnc', require: ['xcode'], vnc: true, extractions: [] },
-    { action: 'acquire', task: 'machine-vnc', machine: 'mac-b', vnc: true, extractions: [] },
+    { action: 'acquire', label: 'none', extractions: [] },
+    { action: 'acquire', label: 'pair-ir', image: 'macos26', require: ['xcode'], extractions: [] },
+    { action: 'acquire', label: 'pair-mr', machine: 'mac-b', require: ['xcode'], extractions: [] },
+    { action: 'acquire', label: 'pair-im', image: 'macos26', machine: 'mac-b', extractions: [] },
+    { action: 'acquire', label: 'triple', image: 'macos26', machine: 'mac-b', require: ['xcode'], extractions: [] },
+    { action: 'acquire', label: 'empty-req', require: [], extractions: [] },
+    { action: 'acquire', label: 'unknown-cap', require: ['simulator'], extractions: [] },
+    { action: 'acquire', label: 'removed-ci-idle', require: ['ci-idle'], extractions: [] },
+    { action: 'acquire', label: 'bad-iso', image: 'macos26', isolation: 'dedicated', extractions: [] },
+    { action: 'acquire', label: 'bad-iso-req', require: ['xcode'], isolation: 'dedicated', extractions: [] },
+    { action: 'acquire', label: 'machine-instance', machine: 'mac-b', instance: 'mac-b', extractions: [] },
+    { action: 'acquire', label: 'require-vnc', require: ['xcode'], vnc: true, extractions: [] },
+    { action: 'acquire', label: 'machine-vnc', machine: 'mac-b', vnc: true, extractions: [] },
   ];
   for (const invalid of invalidInputs) {
     assert.throws(() => validateRelayInput(invalid), JSON.stringify(invalid));
@@ -746,7 +770,7 @@ test('worker-first and scarcity-aware placement keeps VM workers free, protects 
 
   // 1st require: ['xcode'], isolation: 'exclusive' -> durable-only worker mac-b
   const first = (await f.manager.acquire({
-    task: 'ios-1',
+    label: 'ios-1',
     require: ['xcode'],
     isolation: 'exclusive',
     extractions: [],
@@ -763,7 +787,7 @@ test('worker-first and scarcity-aware placement keeps VM workers free, protects 
 
   // 2nd require: ['xcode'], isolation: 'exclusive' -> durable-only worker mac-c (leaves mac-a free)
   const second = (await f.manager.acquire({
-    task: 'ios-2',
+    label: 'ios-2',
     require: ['xcode'],
     isolation: 'exclusive',
     extractions: [],
@@ -779,7 +803,7 @@ test('worker-first and scarcity-aware placement keeps VM workers free, protects 
 
   // 3rd image: 'macos26', isolation: 'exclusive' -> VM worker mac-a (not mac-control)
   const third = (await f.manager.acquire({
-    task: 'vm-macos',
+    label: 'vm-macos',
     image: 'macos26',
     isolation: 'exclusive',
     extractions: [],
@@ -799,7 +823,7 @@ test('worker-first and scarcity-aware placement keeps VM workers free, protects 
 
   // Shared ubuntu2404 prefers idle worker mac-a over mac-control
   const sharedOnWorker = (await f.manager.acquire({
-    task: 'linux-worker',
+    label: 'linux-worker',
     image: 'ubuntu2404',
     isolation: 'shared',
     extractions: [],
@@ -812,7 +836,7 @@ test('worker-first and scarcity-aware placement keeps VM workers free, protects 
 
   // When mac-a is exclusively locked, shared ubuntu2404 overflows cleanly onto mac-control
   const lockA = (await f.manager.acquire({
-    task: 'lock-a',
+    label: 'lock-a',
     image: 'macos26',
     isolation: 'exclusive',
     extractions: [],
@@ -821,7 +845,7 @@ test('worker-first and scarcity-aware placement keeps VM workers free, protects 
   assert.equal(lockA.chosen?.instance, 'mac-a');
 
   const overflowShared = (await f.manager.acquire({
-    task: 'linux-overflow',
+    label: 'linux-overflow',
     image: 'ubuntu2404',
     isolation: 'shared',
     extractions: [],
@@ -837,7 +861,7 @@ test('worker-first and scarcity-aware placement keeps VM workers free, protects 
 
   // Explicit pinning to mac-control with exclusive isolation passes allow_control: true
   const pinnedControl = (await f.manager.acquire({
-    task: 'pinned-ctrl',
+    label: 'pinned-ctrl',
     image: 'macos26',
     instance: 'mac-control',
     isolation: 'exclusive',
@@ -859,21 +883,21 @@ test('occupied workers fail fast with CAPACITY_BUSY without leaking guests or re
   const f = await createFleetFixture(t);
 
   const g1 = (await f.manager.acquire({
-    task: 'occ-1',
+    label: 'occ-1',
     require: ['xcode'],
     isolation: 'exclusive',
     extractions: [],
     ttlHours: 1,
   } as AcquireInput)) as any;
   const g2 = (await f.manager.acquire({
-    task: 'occ-2',
+    label: 'occ-2',
     require: ['xcode'],
     isolation: 'exclusive',
     extractions: [],
     ttlHours: 1,
   } as AcquireInput)) as any;
   const g3 = (await f.manager.acquire({
-    task: 'occ-3',
+    label: 'occ-3',
     image: 'macos26',
     isolation: 'exclusive',
     extractions: [],
@@ -889,7 +913,7 @@ test('occupied workers fail fast with CAPACITY_BUSY without leaking guests or re
   const startedAt = Date.now();
   await assert.rejects(
     f.manager.acquire({
-      task: 'xcode-4th-refused',
+      label: 'xcode-4th-refused',
       require: ['xcode'],
       isolation: 'exclusive',
       extractions: [],
@@ -932,7 +956,7 @@ test('occupied workers fail fast with CAPACITY_BUSY without leaking guests or re
   // Releasing mac-b allows the 4th acquire to succeed immediately on mac-b
   await f.manager.release(g1.guest);
   const g4 = (await f.manager.acquire({
-    task: 'xcode-4th-retried',
+    label: 'xcode-4th-retried',
     require: ['xcode'],
     isolation: 'exclusive',
     extractions: [],
@@ -967,7 +991,7 @@ test('telemetry contention pre-flight blocks exclusive acquires with CAPACITY_BU
       const startedAt = Date.now();
       await assert.rejects(
         f.manager.acquire({
-          task: `excl-${scenario.label}`,
+          label: `excl-${scenario.label}`,
           require: ['xcode'],
           isolation: 'exclusive',
           extractions: [],
@@ -990,7 +1014,7 @@ test('telemetry contention pre-flight blocks exclusive acquires with CAPACITY_BU
       assert.equal(await readFile(f.registryPath, 'utf8'), registryText);
 
       const shared = (await f.manager.acquire({
-        task: `shared-${scenario.label}`,
+        label: `shared-${scenario.label}`,
         require: ['xcode'],
         isolation: 'shared',
         extractions: [],
@@ -1006,7 +1030,7 @@ test('telemetry contention pre-flight blocks exclusive acquires with CAPACITY_BU
       let caughtImage: unknown;
       await assert.rejects(
         f.manager.acquire({
-          task: `excl-img-${scenario.label}`,
+          label: `excl-img-${scenario.label}`,
           image: 'macos26',
           isolation: 'exclusive',
           extractions: [],
@@ -1022,7 +1046,7 @@ test('telemetry contention pre-flight blocks exclusive acquires with CAPACITY_BU
       assert.equal(parsedImage.error?.retryable, true);
 
       const sharedImage = (await f.manager.acquire({
-        task: `shared-img-${scenario.label}`,
+        label: `shared-img-${scenario.label}`,
         image: 'macos26',
         isolation: 'shared',
         extractions: [],
@@ -1041,8 +1065,8 @@ test('missing capability or image fails fast with non-retryable CAPABILITY_UNAVA
   const f = await createFleetFixture(t);
 
   for (const [label, input] of [
-    ['missing-capability', { task: 'need-unreal', require: ['unreal'], isolation: 'exclusive', extractions: [], ttlHours: 1 }],
-    ['missing-image', { task: 'need-os', image: 'nonexistent-os', isolation: 'exclusive', extractions: [], ttlHours: 1 }],
+    ['missing-capability', { label: 'need-unreal', require: ['unreal'], isolation: 'exclusive', extractions: [], ttlHours: 1 }],
+    ['missing-image', { label: 'need-os', image: 'nonexistent-os', isolation: 'exclusive', extractions: [], ttlHours: 1 }],
   ] as const) {
     let caught: unknown;
     const startedAt = Date.now();
@@ -1099,7 +1123,7 @@ test('atomic HTTP 409 race on durable mac-b fails over automatically to virtual 
   };
 
   const acquired = (await f.manager.acquire({
-    task: 'race-ios',
+    label: 'race-ios',
     require: ['xcode'],
     isolation: 'exclusive',
     extractions: [],
@@ -1123,6 +1147,85 @@ test('atomic HTTP 409 race on durable mac-b fails over automatically to virtual 
   const released = await f.manager.release(acquired.guest);
   assert.equal(released.released, true);
   assert.equal(f.macA.leases.size, 0);
+  assert.equal(f.manager.status().guests.length, 0);
+  assert.equal(await readFile(f.registryPath, 'utf8'), registryText);
+});
+
+test('omitting label defaults to guest-1 and status label/purpose follow guest (DC-102)', async t => {
+  const f = await createFleetFixture(t, { singleWorkerMode: true });
+  const acquired = (await f.manager.acquire({
+    image: 'ubuntu2404',
+    extractions: [],
+    ttlHours: 1,
+  })) as any;
+  assert.equal(acquired.guest, 'guest-1');
+  assert.match(acquired.purpose, /^relay-guest-/);
+  const status = f.manager.guestStatus('guest-1');
+  assert.equal(status.label, 'guest');
+  await f.manager.release(acquired.guest);
+  assert.equal(f.manager.status().guests.length, 0);
+  assert.equal(await readFile(f.registryPath, 'utf8'), registryText);
+});
+
+test('CI-busy capable durable Mac returns retryable CAPACITY_BUSY (CI_RUNNER_BUSY), not CAPABILITY_UNAVAILABLE (DC-102)', async t => {
+  const f = await createFleetFixture(t, {
+    singleDurableMode: true,
+    macBTelemetry: { ci_runner_busy: true },
+  });
+  let caught: unknown;
+  await assert.rejects(
+    f.manager.acquire({
+      require: ['xcode'],
+      isolation: 'exclusive',
+      extractions: [],
+      ttlHours: 1,
+    }),
+    err => {
+      caught = err;
+      return true;
+    },
+  );
+  const parsed = parseJsonError(caught);
+  assert.equal(parsed.error?.code, 'CAPACITY_BUSY');
+  assert.equal(parsed.error?.retryable, true);
+  const macBCandidate = parsed.error?.candidates?.find((c: any) => c.instance === 'mac-b');
+  assert.ok(macBCandidate);
+  assert.match(String(macBCandidate.reason), /CI_RUNNER_BUSY/);
+});
+
+test('foreign_macos_guests blocks exclusive acquires with retryable CAPACITY_BUSY while shared succeeds (DC-102)', async t => {
+  const f = await createFleetFixture(t, {
+    singleWorkerMode: true,
+    macAForeignMacosGuests: 1,
+  });
+  let caught: unknown;
+  await assert.rejects(
+    f.manager.acquire({
+      image: 'ubuntu2404',
+      isolation: 'exclusive',
+      extractions: [],
+      ttlHours: 1,
+    }),
+    err => {
+      caught = err;
+      return true;
+    },
+  );
+  const parsed = parseJsonError(caught);
+  assert.equal(parsed.error?.code, 'CAPACITY_BUSY');
+  assert.equal(parsed.error?.retryable, true);
+  const macACandidate = parsed.error?.candidates?.find((c: any) => c.instance === 'mac-a');
+  assert.ok(macACandidate);
+  assert.match(String(macACandidate.reason), /SHARED_LEASES_ACTIVE/);
+
+  const shared = (await f.manager.acquire({
+    image: 'ubuntu2404',
+    isolation: 'shared',
+    extractions: [],
+    ttlHours: 1,
+  })) as any;
+  assert.equal(shared.chosen?.instance, 'mac-a');
+  await f.manager.release(shared.guest);
   assert.equal(f.manager.status().guests.length, 0);
   assert.equal(await readFile(f.registryPath, 'utf8'), registryText);
 });

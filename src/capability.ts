@@ -12,7 +12,6 @@ export const CAPABILITY_NAMES = [
   'cua-driver',
   'claude-code',
   'codex',
-  'ci-idle',
 ] as const;
 
 export type CapabilityName = (typeof CAPABILITY_NAMES)[number];
@@ -100,8 +99,6 @@ export function hasCapability(record: UnknownRecord, name: CapabilityName): bool
       return agentReady(record, 'claude_code', 'claude_code');
     case 'codex':
       return agentReady(record, 'codex', 'codex');
-    case 'ci-idle':
-      return ciIdle(record);
     default:
       return false;
   }
